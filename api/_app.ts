@@ -251,17 +251,12 @@ function getGitHubConfig(): GitHubConfig | null {
   try {
     const file = resolveReadableDataFile('github-config.json');
     if (file) {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<GitHubConfig> & {
-        disabled?: boolean;
-      };
-      if (raw.disabled === true) {
-        return null;
-      }
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<GitHubConfig>;
       const valid = validateGitHubConfig(raw);
       if (valid) return valid;
     }
   } catch {
-    return DEFAULT_GITHUB_CONFIG;
+    // Fall back to default
   }
   return DEFAULT_GITHUB_CONFIG;
 }

@@ -63,6 +63,8 @@ export default function App() {
   const [activeWallpaperId, setActiveWallpaperId] = useState<string | null>(null);
   const [showAllTags, setShowAllTags] = useState(false);
 
+  const [visibleCount, setVisibleCount] = useState<number>(6);
+
   const [isDark, setIsDark] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
@@ -250,6 +252,11 @@ export default function App() {
     selectedTag !== null ||
     showSavedOnly;
 
+  // Reset visible count whenever filters or sort change
+  useEffect(() => {
+    setVisibleCount(6);
+  }, [searchQuery, selectedCategory, selectedOrientation, selectedTag, showSavedOnly, sortBy]);
+
   const filteredWallpapers = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
 
@@ -296,7 +303,7 @@ export default function App() {
       }
       if (sortBy === 'least-downloaded') {
         const countDiff = (a.downloadCount ?? 0) - (b.downloadCount ?? 0);
-        return countDiff !== 0 ? countDiff : (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0);
+        return countDiff !== 0 ? countDiff : (b.uploadedAt ?? 0) - (b.uploadedAt ?? 0);
       }
       if (sortBy === 'resolution') {
         const resDiff = (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0);
@@ -315,6 +322,27 @@ export default function App() {
     sortBy,
     trendingScores,
   ]);
+
+  const displayedWallpapers = useMemo(() => {
+    return filteredWallpapers.slice(0, visibleCount);
+  }, [filteredWallpapers, visibleCount]);
+
+  const handleLoadMore = useCallback(() => {
+    if (visibleCount >= filteredWallpapers.length) return;
+    const randomIncrement = Math.floor(Math.random() * 5) + 6; // random between 6 and 10
+    setVisibleCount((prev) => Math.min(filteredWallpapers.length, prev + randomIncrement));
+  }, [visibleCount, filteredWallpapers.length]);
+
+  // Infinite scroll listener
+  useEffect(() => {
+    const onScroll = () => {
+      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 400) {
+        handleLoadMore();
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [handleLoadMore]);
 
   const activeWallpaper = useMemo(
     () => allWallpapers.find((w) => w.id === activeWallpaperId) ?? null,
@@ -830,24 +858,38 @@ export default function App() {
                 New widescreen and ultrawide PC wallpapers will appear here as soon as they are published.
               </p>
             </div>
-          ) : filteredWallpapers.length > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-7 gap-y-9 items-start">
-              {filteredWallpapers.map((wallpaper) => (
-                <WallpaperCard
-                  key={wallpaper.id}
-                  wallpaper={wallpaper}
-                  isSaved={savedIds.includes(wallpaper.id)}
-                  downloadCount={getDownloadCount(wallpaper)}
-                  activeTag={selectedTag}
-                  onToggleSave={handleToggleSave}
-                  onSelectWallpaper={(w) => setActiveWallpaperId(w.id)}
-                  onSelectTag={(tag) =>
-                    setSelectedTag((prev) => (prev === tag ? null : tag))
-                  }
-                  onDownloaded={handleDownloaded}
-                  onDimensionsDetected={handleDimensionsDetected}
-                />
-              ))}
+          ) : displayedWallpapers.length > 0 ? (
+            <div className="space-y-12">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-7 gap-y-9 items-start">
+                {displayedWallpapers.map((wallpaper) => (
+                  <WallpaperCard
+                    key={wallpaper.id}
+                    wallpaper={wallpaper}
+                    isSaved={savedIds.includes(wallpaper.id)}
+                    downloadCount={getDownloadCount(wallpaper)}
+                    activeTag={selectedTag}
+                    onToggleSave={handleToggleSave}
+                    onSelectWallpaper={(w) => setActiveWallpaperId(w.id)}
+                    onSelectTag={(tag) =>
+                      setSelectedTag((prev) => (prev === tag ? null : tag))
+                    }
+                    onDownloaded={handleDownloaded}
+                    onDimensionsDetected={handleDimensionsDetected}
+                  />
+                ))}
+              </div>
+
+              {visibleCount < filteredWallpapers.length && (
+                <div className="pt-6 pb-12 text-center">
+                  <button
+                    type="button"
+                    onClick={handleLoadMore}
+                    className="min-h-[44px] px-8 py-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-900 dark:text-zinc-100 hover:border-blue-600 dark:hover:border-blue-500 transition-colors cursor-pointer shadow-sm inline-flex items-center gap-2"
+                  >
+                    <span>Load More Wallpapers ({filteredWallpapers.length - visibleCount} remaining)</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="py-20 px-6 text-center rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800">
