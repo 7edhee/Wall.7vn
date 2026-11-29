@@ -14,15 +14,14 @@ export interface GitHubSourceConfig {
   owner: string;
   repo: string;
   branch: string;
-  path: string;
+  folder: string;
 }
 
-export interface WallpaperManifestEntry {
-  title?: string;
-  artist?: string;
-  category?: string;
-  tags?: string[];
-  description?: string;
+export interface AdminStatus {
+  isClaimed: boolean;
+  hasEnvPassword: boolean;
+  hasGitHubToken: boolean;
+  githubConfig: GitHubSourceConfig | null;
 }
 
 export interface Wallpaper {
@@ -32,7 +31,7 @@ export interface Wallpaper {
   artist: string;
   category: string;
   orientation: Exclude<WallpaperOrientation, 'all'>;
-  aspectRatio: '16:9' | '21:9' | 'custom';
+  aspectRatio: '16:9' | '21:9';
   width?: number;
   height?: number;
   nativeResolution: string;
@@ -42,6 +41,8 @@ export interface Wallpaper {
   downloadUrl: string;
   sourceUrl?: string;
   fileName: string;
-  sourceType: 'github' | 'repo-folder';
+  repoPath?: string;
+  sha?: string;
+  sourceType: 'github' | 'local-repo';
   description?: string;
 }

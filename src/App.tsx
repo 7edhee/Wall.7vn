@@ -2,15 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Bookmark,
-  FolderGit2,
   Moon,
   RefreshCw,
   Search,
   SlidersHorizontal,
   Sun,
+  Upload,
   X,
 } from 'lucide-react';
-import { GitHubSourceModal } from './components/GitHubSourceModal';
+import { AdminModal } from './components/AdminModal';
 import { WallpaperArtwork } from './components/WallpaperArtwork';
 import { WallpaperCard } from './components/WallpaperCard';
 import { WallpaperLightbox } from './components/WallpaperLightbox';
@@ -19,72 +19,30 @@ import {
   Wallpaper,
   WallpaperOrientation,
 } from './types/wallpaper';
-import {
-  fetchGitHubWallpapers,
-  getAllUniqueTags,
-  loadRepoFolderWallpapers,
-  parseGitHubInput,
-} from './utils/wallpaperSource';
+import { getAllUniqueTags } from './utils/wallpaperSource';
 
 type SortOption = 'title' | 'resolution' | 'popular';
 
 const SAVED_STORAGE_KEY = 'wall7vn_saved_wallpapers_v1';
 const DOWNLOADS_STORAGE_KEY = 'wall7vn_download_counts_v1';
 const THEME_STORAGE_KEY = 'wall7vn_theme_v1';
-const GITHUB_STORAGE_KEY = 'wall7vn_github_source_v1';
 
-function getInitialGitHubConfig(): GitHubSourceConfig | null {
-  if (typeof window === 'undefined') return null;
-
-  // 1. Check URL query params (?repo=owner/repo&path=wallpapers&branch=main)
-  const params = new URLSearchParams(window.location.search);
-  const urlRepo = params.get('repo');
-  if (urlRepo) {
-    const parsed = parseGitHubInput(
-      urlRepo,
-      params.get('branch') || 'main',
-      params.get('path') || ''
-    );
-    if (parsed) return parsed;
-  }
-
-  // 2. Check localStorage saved source
-  try {
-    const raw = localStorage.getItem(GITHUB_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as GitHubSourceConfig;
-      if (parsed.owner && parsed.repo) return parsed;
-    }
-  } catch {
-    // ignore malformed storage
-  }
-
-  // 3. Check optional VITE_* build-time env defaults
-  const envRepo = import.meta.env.VITE_GITHUB_REPO as string | undefined;
-  if (envRepo) {
-    return parseGitHubInput(
-      envRepo,
-      (import.meta.env.VITE_GITHUB_BRANCH as string | undefined) || 'main',
-      (import.meta.env.VITE_GITHUB_PATH as string | undefined) || ''
-    );
-  }
-
-  return null;
+interface WallpapersApiResponse {
+  wallpapers: Wallpaper[];
+  githubConfig: GitHubSourceConfig | null;
+  hasGitHubToken: boolean;
+  error?: string;
 }
 
 export default function App() {
-  const repoWallpapers = useMemo(() => loadRepoFolderWallpapers(), []);
+  const [rawWallpapers, setRawWallpapers] = useState<Wallpaper[]>([]);
+  const [githubConfig, setGithubConfig] = useState<GitHubSourceConfig | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [githubConfig, setGithubConfig] = useState<GitHubSourceConfig | null>(() =>
-    getInitialGitHubConfig()
-  );
-  const [githubWallpapers, setGithubWallpapers] = useState<Wallpaper[]>([]);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [syncError, setSyncError] = useState<string | null>(null);
-  const [isSourceModalOpen, setIsSourceModalOpen] = useState(false);
-
-  const [quickRepoInput, setQuickRepoInput] = useState('');
-  const [quickInputError, setQuickInputError] = useState<string | null>(null);
+  // Admin bearer token held strictly in memory (never in localStorage/sessionStorage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [isAdminOpen, setIsAdminOpen] = useState(false);
 
   const [dimensionsMap, setDimensionsMap] = useState<
     Record<string, { width: number; height: number }>
@@ -138,71 +96,27 @@ export default function App() {
     localStorage.setItem(DOWNLOADS_STORAGE_KEY, JSON.stringify(downloadCounts));
   }, [downloadCounts]);
 
-  const syncFromGitHub = useCallback(async (config: GitHubSourceConfig) => {
-    setIsSyncing(true);
-    setSyncError(null);
+  const loadWallpapers = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
     try {
-      const items = await fetchGitHubWallpapers(config);
-      setGithubWallpapers(items);
-      localStorage.setItem(GITHUB_STORAGE_KEY, JSON.stringify(config));
-      return true;
-    } catch (err) {
-      setSyncError(
-        err instanceof Error ? err.message : 'Unable to fetch GitHub folder.'
-      );
-      return false;
+      const res = await fetch('/api/wallpapers');
+      const data = (await res.json()) as WallpapersApiResponse;
+      setRawWallpapers(Array.isArray(data.wallpapers) ? data.wallpapers : []);
+      setGithubConfig(data.githubConfig ?? null);
+      if (!res.ok && data.error) {
+        setLoadError(data.error);
+      }
+    } catch {
+      setLoadError('Unable to load wallpapers from server.');
     } finally {
-      setIsSyncing(false);
+      setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (!githubConfig) {
-      setGithubWallpapers([]);
-      return;
-    }
-    void syncFromGitHub(githubConfig);
-  }, [githubConfig, syncFromGitHub]);
-
-  const handleConnectGitHub = async (config: GitHubSourceConfig) => {
-    setIsSyncing(true);
-    setSyncError(null);
-    try {
-      const items = await fetchGitHubWallpapers(config);
-      setGithubConfig(config);
-      setGithubWallpapers(items);
-      localStorage.setItem(GITHUB_STORAGE_KEY, JSON.stringify(config));
-      setSelectedCategory('All');
-      setSelectedTag(null);
-      setIsSourceModalOpen(false);
-    } catch (err) {
-      setSyncError(
-        err instanceof Error ? err.message : 'Unable to fetch GitHub folder.'
-      );
-    } finally {
-      setIsSyncing(false);
-    }
-  };
-
-  const handleDisconnectGitHub = () => {
-    setGithubConfig(null);
-    setGithubWallpapers([]);
-    setSyncError(null);
-    localStorage.removeItem(GITHUB_STORAGE_KEY);
-  };
-
-  const handleQuickConnectSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setQuickInputError(null);
-    const parsed = parseGitHubInput(quickRepoInput);
-    if (!parsed) {
-      setQuickInputError(
-        'Enter a valid GitHub folder URL or owner/repo (e.g. username/wallpapers).'
-      );
-      return;
-    }
-    await handleConnectGitHub(parsed);
-  };
+    void loadWallpapers();
+  }, [loadWallpapers]);
 
   const handleDimensionsDetected = useCallback(
     (id: string, width: number, height: number) => {
@@ -217,10 +131,8 @@ export default function App() {
     []
   );
 
-  // Merge local repo folder uploads + live GitHub folder uploads with detected resolutions
   const allWallpapers = useMemo<Wallpaper[]>(() => {
-    const merged = [...githubWallpapers, ...repoWallpapers];
-    return merged.map((item) => {
+    return rawWallpapers.map((item) => {
       const dims = dimensionsMap[item.id];
       if (!dims) return item;
       const ratio = dims.width / dims.height;
@@ -234,7 +146,7 @@ export default function App() {
         aspectRatio: isUltrawide ? '21:9' : '16:9',
       };
     });
-  }, [githubWallpapers, repoWallpapers, dimensionsMap]);
+  }, [rawWallpapers, dimensionsMap]);
 
   const categories = useMemo(() => {
     const unique = Array.from(new Set(allWallpapers.map((w) => w.category))).sort((a, b) =>
@@ -362,7 +274,6 @@ export default function App() {
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 bg-[#FAFAF9]/90 dark:bg-[#050505]/90 backdrop-blur-md border-b border-zinc-200 dark:border-zinc-800">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text element wordmark */}
           <a
             href="#top"
             onClick={(e) => {
@@ -375,7 +286,6 @@ export default function App() {
             Wall.7vn
           </a>
 
-          {/* Zone 2: 4 single-line text nav links */}
           <nav
             aria-label="Primary archive navigation"
             className="hidden md:flex items-center gap-7 text-sm font-medium text-zinc-600 dark:text-zinc-400"
@@ -424,15 +334,14 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
           <div className="shrink-0">
             <button
               type="button"
-              onClick={() => setIsSourceModalOpen(true)}
+              onClick={() => setIsAdminOpen(true)}
               className="min-h-[40px] px-4 py-2 rounded-lg bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-white text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
             >
-              <FolderGit2 className="w-3.5 h-3.5" />
-              <span>{githubConfig ? 'GitHub Connected' : 'Connect GitHub'}</span>
+              <Upload className="w-3.5 h-3.5" />
+              <span>Admin Upload</span>
             </button>
           </div>
         </div>
@@ -446,67 +355,40 @@ export default function App() {
             <div className="lg:col-span-5 flex flex-col justify-between py-2">
               <div>
                 <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400 tracking-wide">
-                  Personal PC Wallpaper Archive · GitHub Folder Sync
+                  Curated PC Wallpaper Archive · 16:9 &amp; 21:9 Displays
                 </p>
 
                 <h1 className="mt-4 font-serif text-[clamp(2.25rem,4vw,3.5rem)] leading-[1.08] font-medium tracking-tight text-zinc-950 dark:text-white [text-wrap:balance]">
-                  Your PC wallpapers, synced straight from GitHub.
+                  High-resolution PC wallpapers, stored in GitHub.
                 </h1>
 
                 <p className="mt-5 text-base leading-relaxed text-zinc-600 dark:text-zinc-400 max-w-md">
-                  Upload desktop images into category folders on GitHub or inside{' '}
-                  <code className="font-mono text-xs px-1.5 py-0.5 rounded bg-zinc-200/70 dark:bg-zinc-800">
-                    src/wallpapers/
-                  </code>{' '}
-                  and they appear here automatically with categories, tags, and multi-resolution PC exports.
+                  Browse desktop and ultrawide editions organized by category and tags. Download original files directly or export scaled to your monitor resolution.
                 </p>
               </div>
 
               <div className="mt-8 flex flex-wrap items-center gap-3">
-                {allWallpapers.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={scrollToArchive}
-                    className="min-h-[44px] px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-                  >
-                    <span>Browse Uploads</span>
-                    <ArrowUpRight className="w-4 h-4" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setIsSourceModalOpen(true)}
-                    className="min-h-[44px] px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
-                  >
-                    <FolderGit2 className="w-4 h-4" />
-                    <span>Connect GitHub Folder</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={allWallpapers.length > 0 ? scrollToArchive : () => setIsAdminOpen(true)}
+                  className="min-h-[44px] px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+                >
+                  <span>{allWallpapers.length > 0 ? 'Browse Gallery' : 'Upload First Wallpaper'}</span>
+                  <ArrowUpRight className="w-4 h-4" />
+                </button>
 
-                {githubConfig ? (
-                  <button
-                    type="button"
-                    onClick={() => void syncFromGitHub(githubConfig)}
-                    disabled={isSyncing}
-                    className="min-h-[44px] px-5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-900 dark:text-zinc-100 text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-60"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-                    <span>{isSyncing ? 'Syncing…' : 'Refresh GitHub'}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => handleHeaderNav('saved')}
-                    className="min-h-[44px] px-5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-900 dark:text-zinc-100 text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-                  >
-                    <Bookmark className="w-4 h-4" />
-                    <span>Saved ({savedIds.length})</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => handleHeaderNav('saved')}
+                  className="min-h-[44px] px-5 py-2.5 rounded-lg border border-zinc-300 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-900 dark:text-zinc-100 text-sm font-medium inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                >
+                  <Bookmark className="w-4 h-4" />
+                  <span>Saved ({savedIds.length})</span>
+                </button>
               </div>
             </div>
 
-            {/* Right Column: Featured Upload OR Clean GitHub Setup Card */}
+            {/* Right Column: Featured Upload OR Clean Empty Setup Frame */}
             <div className="lg:col-span-7 flex">
               {featuredWallpaper ? (
                 <div className="relative w-full min-h-[300px] lg:h-full rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-900 group">
@@ -514,7 +396,7 @@ export default function App() {
                     type="button"
                     onClick={() => setActiveWallpaperId(featuredWallpaper.id)}
                     className="block w-full h-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-                    aria-label={`Inspect latest upload: ${featuredWallpaper.title}`}
+                    aria-label={`Inspect featured upload: ${featuredWallpaper.title}`}
                   >
                     <WallpaperArtwork
                       wallpaper={featuredWallpaper}
@@ -527,7 +409,7 @@ export default function App() {
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 p-6 md:p-7 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                     <div className="text-white">
                       <div className="flex items-center gap-2 text-xs text-white/80">
-                        <span>Latest Upload</span>
+                        <span>Featured Edition</span>
                         <span aria-hidden="true">·</span>
                         <span>{featuredWallpaper.category}</span>
                         <span aria-hidden="true">·</span>
@@ -554,65 +436,38 @@ export default function App() {
                 <div className="w-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-6 md:p-8 flex flex-col justify-between gap-6">
                   <div>
                     <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
-                      Quick Setup · Zero Preloaded Stock
+                      Admin Storage Ready
                     </p>
                     <h2 className="mt-2 font-serif text-2xl font-medium tracking-tight text-zinc-950 dark:text-white">
-                      Point Wall.7vn to your GitHub folder
+                      {isLoading
+                        ? 'Checking your wallpaper folder...'
+                        : 'Upload wallpapers into your GitHub repository'}
                     </h2>
                     <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                      Paste a public GitHub folder URL below. Subfolders automatically become categories, and filename tags appear immediately.
+                      Open Admin Upload to set your target GitHub repository folder and upload PC wallpapers with categories and tags. Visitors immediately see every uploaded image here.
                     </p>
 
-                    <form onSubmit={handleQuickConnectSubmit} className="mt-5 flex flex-col sm:flex-row gap-2.5">
-                      <input
-                        type="text"
-                        value={quickRepoInput}
-                        onChange={(e) => setQuickRepoInput(e.target.value)}
-                        placeholder="https://github.com/username/wallpapers/tree/main/pc"
-                        aria-label="GitHub repository or folder URL"
-                        className="flex-1 min-h-[44px] px-3.5 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-[#FAFAF9] dark:bg-zinc-950 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-                      />
-                      <button
-                        type="submit"
-                        disabled={isSyncing}
-                        className="min-h-[44px] px-5 py-2.5 rounded-lg bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 hover:opacity-90 text-xs font-semibold whitespace-nowrap shrink-0 transition-opacity cursor-pointer disabled:opacity-60"
-                      >
-                        {isSyncing ? 'Syncing…' : 'Load Folder'}
-                      </button>
-                    </form>
-
-                    {(quickInputError || syncError) && (
-                      <p role="alert" className="mt-2.5 text-xs text-red-600 dark:text-red-400">
-                        {quickInputError || syncError}
+                    {loadError && (
+                      <p role="alert" className="mt-3 text-xs text-red-600 dark:text-red-400">
+                        {loadError}
                       </p>
                     )}
                   </div>
 
-                  <div className="pt-5 border-t border-zinc-200 dark:border-zinc-800 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs text-zinc-600 dark:text-zinc-400">
-                    <div>
-                      <p className="font-semibold text-zinc-900 dark:text-zinc-200">
-                        Folder Structure
-                      </p>
-                      <pre className="mt-1.5 font-mono text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400 overflow-x-auto">
-{`wallpapers/
-  Landscapes/
-    alpine-dusk__mist-4k.jpg
-  Abstract/
-    obsidian__dark-oled.png`}
-                      </pre>
+                  <div className="pt-5 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-4">
+                    <div className="text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+                      {githubConfig
+                        ? `${githubConfig.owner}/${githubConfig.repo}/${githubConfig.folder}`
+                        : 'GitHub repo not configured yet'}
                     </div>
-                    <div>
-                      <p className="font-semibold text-zinc-900 dark:text-zinc-200">
-                        Or Upload to Repo
-                      </p>
-                      <p className="mt-1.5 leading-relaxed">
-                        Images committed directly into{' '}
-                        <code className="font-mono text-[11px] text-zinc-800 dark:text-zinc-200">
-                          src/wallpapers/&lt;Category&gt;/
-                        </code>{' '}
-                        are bundled and published automatically on build.
-                      </p>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsAdminOpen(true)}
+                      className="min-h-[42px] px-4 py-2 rounded-lg bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Open Admin Upload</span>
+                    </button>
                   </div>
                 </div>
               )}
@@ -623,12 +478,12 @@ export default function App() {
           <div className="mt-10 pt-6 border-t border-zinc-200 dark:border-zinc-800 grid grid-cols-2 md:grid-cols-4 gap-6">
             <div>
               <p className="font-mono tabular-nums text-xl font-semibold text-zinc-950 dark:text-white">
-                {allWallpapers.length} Uploads
+                {allWallpapers.length} Wallpapers
               </p>
               <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
                 {githubConfig
-                  ? `Synced from ${githubConfig.owner}/${githubConfig.repo}`
-                  : 'Loaded from your folder'}
+                  ? `Stored in ${githubConfig.owner}/${githubConfig.repo}`
+                  : 'Stored in repository folder'}
               </p>
             </div>
             <div>
@@ -636,7 +491,7 @@ export default function App() {
                 {Math.max(0, categories.length - 1)} Categories
               </p>
               <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Generated from GitHub subfolders
+                Organized by folder structure
               </p>
             </div>
             <div>
@@ -644,7 +499,7 @@ export default function App() {
                 {allTags.length} Tags
               </p>
               <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Parsed from filenames &amp; manifest
+                Filterable mood &amp; style attributes
               </p>
             </div>
             <div>
@@ -663,7 +518,7 @@ export default function App() {
           id="archive"
           className="max-w-7xl mx-auto px-6 py-8 border-t border-zinc-200 dark:border-zinc-800"
         >
-          {/* Row 1: Search, Ratio Filter, Sort & Gallery Theme Toggle */}
+          {/* Row 1: Search, Ratio Filter, Sort, Refresh & Surface Toggle */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="relative flex-1 max-w-lg">
               <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
@@ -728,6 +583,16 @@ export default function App() {
                   <option value="popular">Most Downloaded</option>
                 </select>
               </div>
+
+              <button
+                type="button"
+                onClick={() => void loadWallpapers()}
+                disabled={isLoading}
+                aria-label="Refresh wallpapers"
+                className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              </button>
 
               <button
                 type="button"
@@ -847,37 +712,24 @@ export default function App() {
               {selectedTag ? ` · #${selectedTag}` : ''}
               {showSavedOnly ? ' · Saved' : ''}
             </p>
-            {githubConfig && (
-              <button
-                type="button"
-                onClick={() => setIsSourceModalOpen(true)}
-                className="font-mono text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors cursor-pointer"
-              >
-                {githubConfig.owner}/{githubConfig.repo}
-                {githubConfig.path ? `/${githubConfig.path}` : ''}
-              </button>
-            )}
           </div>
 
           {/* Widescreen PC Wallpaper Grid or Setup Empty State */}
           {allWallpapers.length === 0 ? (
             <div className="py-16 px-6 text-center rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800">
               <p className="font-serif text-xl font-medium text-zinc-900 dark:text-zinc-100">
-                {isSyncing
-                  ? 'Syncing wallpapers from your GitHub folder...'
-                  : 'No wallpapers uploaded or connected yet.'}
+                {isLoading ? 'Loading wallpapers...' : 'No wallpapers uploaded yet.'}
               </p>
               <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400 max-w-lg mx-auto leading-relaxed">
-                Connect a public GitHub folder containing your PC wallpapers, or add image files directly into{' '}
-                <code className="font-mono text-xs">src/wallpapers/&lt;Category&gt;/</code> in your repository.
+                Sign in with Admin Upload to configure your GitHub repository folder and upload your first PC wallpaper with categories and tags.
               </p>
               <button
                 type="button"
-                onClick={() => setIsSourceModalOpen(true)}
+                onClick={() => setIsAdminOpen(true)}
                 className="mt-6 min-h-[42px] px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
               >
-                <FolderGit2 className="w-4 h-4" />
-                <span>Connect GitHub Folder</span>
+                <Upload className="w-4 h-4" />
+                <span>Admin Upload</span>
               </button>
             </div>
           ) : filteredWallpapers.length > 0 ? (
@@ -906,7 +758,7 @@ export default function App() {
               </p>
               <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400 max-w-md mx-auto">
                 {showSavedOnly && savedIds.length === 0
-                  ? 'You have not saved any wallpapers yet. Bookmark any upload in the gallery to collect it here.'
+                  ? 'You have not saved any wallpapers yet. Bookmark any wallpaper in the gallery to collect it here.'
                   : 'Try clearing the active tag or switching back to all monitor ratios.'}
               </p>
               <button
@@ -927,7 +779,7 @@ export default function App() {
           <div className="flex items-center gap-3">
             <span className="font-semibold text-zinc-900 dark:text-zinc-100">Wall.7vn</span>
             <span aria-hidden="true">·</span>
-            <span>PC Wallpaper Archive · GitHub Folder Sync</span>
+            <span>PC Wallpaper Archive</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-4">
@@ -974,15 +826,15 @@ export default function App() {
         onDimensionsDetected={handleDimensionsDetected}
       />
 
-      {/* GitHub Folder Connection Modal */}
-      <GitHubSourceModal
-        isOpen={isSourceModalOpen}
-        currentConfig={githubConfig}
-        isSyncing={isSyncing}
-        error={syncError}
-        onClose={() => setIsSourceModalOpen(false)}
-        onConnect={handleConnectGitHub}
-        onDisconnect={handleDisconnectGitHub}
+      {/* Admin Upload & GitHub Storage Modal */}
+      <AdminModal
+        isOpen={isAdminOpen}
+        adminToken={adminToken}
+        wallpapers={allWallpapers}
+        existingCategories={categories}
+        onClose={() => setIsAdminOpen(false)}
+        onTokenChange={setAdminToken}
+        onRefreshWallpapers={loadWallpapers}
       />
     </div>
   );
