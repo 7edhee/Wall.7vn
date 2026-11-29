@@ -1,9 +1,21 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createApiApp } from '../server';
+import { createRequire } from 'node:module';
 
-const app = createApiApp();
+if (typeof (globalThis as Record<string, unknown>).require === 'undefined') {
+  (globalThis as Record<string, unknown>).require = createRequire(import.meta.url);
+}
 
-export default function handler(req: IncomingMessage, res: ServerResponse) {
+let cachedApp: ReturnType<typeof import('../server')['createApiApp']> | null = null;
+
+async function getApp() {
+  if (!cachedApp) {
+    const { createApiApp } = await import('../server');
+    cachedApp = createApiApp();
+  }
+  return cachedApp;
+}
+
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
   if (req.url) {
     const parsed = new URL(req.url, 'http://localhost');
     const vpath = parsed.searchParams.get('__vpath');
@@ -13,5 +25,6 @@ export default function handler(req: IncomingMessage, res: ServerResponse) {
       req.url = qs ? `${vpath}?${qs}` : vpath;
     }
   }
+  const app = await getApp();
   return app(req as Parameters<typeof app>[0], res as Parameters<typeof app>[1]);
 }
