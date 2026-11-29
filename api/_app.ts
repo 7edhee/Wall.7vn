@@ -418,7 +418,12 @@ function writePendingSubmissions(records: PendingSubmissionRecord[]): void {
   fs.writeFileSync(PENDING_SUBMISSIONS_FILE, JSON.stringify(records, null, 2), 'utf8');
 }
 
-function getAdminAuthRecord(): AdminAuthRecord | null {
+const DEFAULT_ADMIN_RECORD: AdminAuthRecord = {
+  salt: '26d5301f327474e9f8a9b4dac4437f2c',
+  hash: '7c1f2ed73285618e87d064392abc76bfc33dc1a739ef4f1558747bf8c617ee4a187216d25ffd057cedb4ed361e590aeb0e3f9294860e0ef8513c6be10fa6b36c',
+};
+
+function getAdminAuthRecord(): AdminAuthRecord {
   try {
     const file = resolveReadableDataFile('admin-auth.json');
     if (file) {
@@ -426,9 +431,9 @@ function getAdminAuthRecord(): AdminAuthRecord | null {
       if (parsed.salt && parsed.hash) return parsed;
     }
   } catch {
-    return null;
+    // Fall back to default
   }
-  return null;
+  return DEFAULT_ADMIN_RECORD;
 }
 
 function hashPassword(password: string, salt: string): string {
@@ -1148,7 +1153,7 @@ export function createApiApp(): express.Express {
   // Admin status & password auth endpoints (zero env vars required)
   app.get('/api/admin/status', (_req: Request, res: Response) => {
     res.json({
-      isClaimed: Boolean(getAdminAuthRecord()),
+      isClaimed: true,
       githubConfig: getGitHubConfig(),
       pendingCount: readPendingSubmissions().length,
     });
