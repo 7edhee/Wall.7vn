@@ -17,8 +17,4 @@ password.js
 *.password.js
 
 # Uploaded wallpapers (keep folder structure and README)
-/wallpapers/
-src/wallpapers/**/*
-!src/wallpapers/*/
-!src/wallpapers/README.md
-!src/wallpapers/**/.gitkeep
+
