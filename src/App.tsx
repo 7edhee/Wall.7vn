@@ -5,20 +5,16 @@ import {
   Moon,
   RefreshCw,
   Search,
+  Shuffle,
   SlidersHorizontal,
   Sun,
-  Upload,
   X,
 } from 'lucide-react';
 import { AdminModal } from './components/AdminModal';
 import { WallpaperArtwork } from './components/WallpaperArtwork';
 import { WallpaperCard } from './components/WallpaperCard';
 import { WallpaperLightbox } from './components/WallpaperLightbox';
-import {
-  GitHubSourceConfig,
-  Wallpaper,
-  WallpaperOrientation,
-} from './types/wallpaper';
+import { Wallpaper, WallpaperOrientation } from './types/wallpaper';
 import { getAllUniqueTags } from './utils/wallpaperSource';
 
 type SortOption = 'title' | 'resolution' | 'popular';
@@ -29,20 +25,24 @@ const THEME_STORAGE_KEY = 'wall7vn_theme_v1';
 
 interface WallpapersApiResponse {
   wallpapers: Wallpaper[];
-  githubConfig: GitHubSourceConfig | null;
-  hasGitHubToken: boolean;
   error?: string;
+}
+
+function isAdminRouteActive(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.location.pathname === '/admin' ||
+    window.location.hash === '#admin'
+  );
 }
 
 export default function App() {
   const [rawWallpapers, setRawWallpapers] = useState<Wallpaper[]>([]);
-  const [githubConfig, setGithubConfig] = useState<GitHubSourceConfig | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Admin bearer token held strictly in memory (never in localStorage/sessionStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [isAdminOpen, setIsAdminOpen] = useState<boolean>(() => isAdminRouteActive());
 
   const [dimensionsMap, setDimensionsMap] = useState<
     Record<string, { width: number; height: number }>
@@ -84,6 +84,16 @@ export default function App() {
   });
 
   useEffect(() => {
+    const syncRoute = () => setIsAdminOpen(isAdminRouteActive());
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
+
+  useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
     localStorage.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light');
   }, [isDark]);
@@ -98,17 +108,12 @@ export default function App() {
 
   const loadWallpapers = useCallback(async () => {
     setIsLoading(true);
-    setLoadError(null);
     try {
       const res = await fetch('/api/wallpapers');
       const data = (await res.json()) as WallpapersApiResponse;
       setRawWallpapers(Array.isArray(data.wallpapers) ? data.wallpapers : []);
-      setGithubConfig(data.githubConfig ?? null);
-      if (!res.ok && data.error) {
-        setLoadError(data.error);
-      }
     } catch {
-      setLoadError('Unable to load wallpapers from server.');
+      setRawWallpapers([]);
     } finally {
       setIsLoading(false);
     }
@@ -205,7 +210,6 @@ export default function App() {
         const cleanQuery = query.startsWith('#') ? query.slice(1) : query;
         const searchable = [
           item.title,
-          item.artist,
           item.category,
           item.fileName,
           item.description ?? '',
@@ -264,6 +268,24 @@ export default function App() {
       setShowSavedOnly(true);
     }
     scrollToArchive();
+  };
+
+  const handleRandomPick = () => {
+    const pool = filteredWallpapers.length > 0 ? filteredWallpapers : allWallpapers;
+    if (pool.length === 0) return;
+    const candidates =
+      pool.length > 1 && activeWallpaper
+        ? pool.filter((w) => w.id !== activeWallpaper.id)
+        : pool;
+    const pick = candidates[Math.floor(Math.random() * candidates.length)];
+    if (pick) setActiveWallpaperId(pick.id);
+  };
+
+  const handleCloseAdmin = () => {
+    setIsAdminOpen(false);
+    if (window.location.pathname === '/admin' || window.location.hash === '#admin') {
+      window.history.replaceState(null, '', '/');
+    }
   };
 
   return (
@@ -337,11 +359,12 @@ export default function App() {
           <div className="shrink-0">
             <button
               type="button"
-              onClick={() => setIsAdminOpen(true)}
-              className="min-h-[40px] px-4 py-2 rounded-lg bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-white text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              onClick={handleRandomPick}
+              disabled={allWallpapers.length === 0}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-zinc-950 dark:bg-zinc-100 text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-white text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 disabled:opacity-40"
             >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Admin Upload</span>
+              <Shuffle className="w-3.5 h-3.5" />
+              <span>Random Pick</span>
             </button>
           </div>
         </div>
@@ -359,21 +382,21 @@ export default function App() {
                 </p>
 
                 <h1 className="mt-4 font-serif text-[clamp(2.25rem,4vw,3.5rem)] leading-[1.08] font-medium tracking-tight text-zinc-950 dark:text-white [text-wrap:balance]">
-                  High-resolution PC wallpapers, stored in GitHub.
+                  Quiet PC wallpapers crafted for wide displays.
                 </h1>
 
                 <p className="mt-5 text-base leading-relaxed text-zinc-600 dark:text-zinc-400 max-w-md">
-                  Browse desktop and ultrawide editions organized by category and tags. Download original files directly or export scaled to your monitor resolution.
+                  Browse desktop and ultrawide wallpapers organized by category, aspect ratio, and visual tags. Download original files directly or export scaled to your monitor resolution.
                 </p>
               </div>
 
               <div className="mt-8 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={allWallpapers.length > 0 ? scrollToArchive : () => setIsAdminOpen(true)}
+                  onClick={scrollToArchive}
                   className="min-h-[44px] px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
                 >
-                  <span>{allWallpapers.length > 0 ? 'Browse Gallery' : 'Upload First Wallpaper'}</span>
+                  <span>Browse Gallery</span>
                   <ArrowUpRight className="w-4 h-4" />
                 </button>
 
@@ -388,7 +411,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* Right Column: Featured Upload OR Clean Empty Setup Frame */}
+            {/* Right Column: Featured Wallpaper Frame */}
             <div className="lg:col-span-7 flex">
               {featuredWallpaper ? (
                 <div className="relative w-full min-h-[300px] lg:h-full rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-900 group">
@@ -396,7 +419,7 @@ export default function App() {
                     type="button"
                     onClick={() => setActiveWallpaperId(featuredWallpaper.id)}
                     className="block w-full h-full text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-                    aria-label={`Inspect featured upload: ${featuredWallpaper.title}`}
+                    aria-label={`Inspect featured edition: ${featuredWallpaper.title}`}
                   >
                     <WallpaperArtwork
                       wallpaper={featuredWallpaper}
@@ -433,42 +456,16 @@ export default function App() {
                   </div>
                 </div>
               ) : (
-                <div className="w-full rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-6 md:p-8 flex flex-col justify-between gap-6">
-                  <div>
-                    <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
-                      Admin Storage Ready
-                    </p>
-                    <h2 className="mt-2 font-serif text-2xl font-medium tracking-tight text-zinc-950 dark:text-white">
-                      {isLoading
-                        ? 'Checking your wallpaper folder...'
-                        : 'Upload wallpapers into your GitHub repository'}
-                    </h2>
-                    <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                      Open Admin Upload to set your target GitHub repository folder and upload PC wallpapers with categories and tags. Visitors immediately see every uploaded image here.
-                    </p>
-
-                    {loadError && (
-                      <p role="alert" className="mt-3 text-xs text-red-600 dark:text-red-400">
-                        {loadError}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="pt-5 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-4">
-                    <div className="text-xs text-zinc-500 dark:text-zinc-400 font-mono">
-                      {githubConfig
-                        ? `${githubConfig.owner}/${githubConfig.repo}/${githubConfig.folder}`
-                        : 'GitHub repo not configured yet'}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsAdminOpen(true)}
-                      className="min-h-[42px] px-4 py-2 rounded-lg bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Open Admin Upload</span>
-                    </button>
-                  </div>
+                <div className="w-full min-h-[280px] rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-8 flex flex-col justify-center items-start">
+                  <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                    Wall.7vn · Widescreen &amp; Ultrawide
+                  </p>
+                  <h2 className="mt-2 font-serif text-2xl font-medium tracking-tight text-zinc-950 dark:text-white">
+                    {isLoading ? 'Loading collection...' : 'New editions arriving soon.'}
+                  </h2>
+                  <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400 max-w-md leading-relaxed">
+                    High-resolution desktop wallpapers sorted by category and tags will appear here once published.
+                  </p>
                 </div>
               )}
             </div>
@@ -481,9 +478,7 @@ export default function App() {
                 {allWallpapers.length} Wallpapers
               </p>
               <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                {githubConfig
-                  ? `Stored in ${githubConfig.owner}/${githubConfig.repo}`
-                  : 'Stored in repository folder'}
+                Widescreen &amp; ultrawide PC editions
               </p>
             </div>
             <div>
@@ -491,7 +486,7 @@ export default function App() {
                 {Math.max(0, categories.length - 1)} Categories
               </p>
               <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Organized by folder structure
+                Curated visual collections
               </p>
             </div>
             <div>
@@ -526,7 +521,7 @@ export default function App() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by title, filename, category, or #tag..."
+                placeholder="Search by title, category, or #tag..."
                 aria-label="Search wallpapers"
                 className="w-full min-h-[44px] pl-10 pr-10 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
               />
@@ -714,23 +709,15 @@ export default function App() {
             </p>
           </div>
 
-          {/* Widescreen PC Wallpaper Grid or Setup Empty State */}
+          {/* Widescreen PC Wallpaper Grid or Clean Empty State */}
           {allWallpapers.length === 0 ? (
             <div className="py-16 px-6 text-center rounded-2xl border border-dashed border-zinc-300 dark:border-zinc-800">
               <p className="font-serif text-xl font-medium text-zinc-900 dark:text-zinc-100">
-                {isLoading ? 'Loading wallpapers...' : 'No wallpapers uploaded yet.'}
+                {isLoading ? 'Loading wallpapers...' : 'No wallpapers available yet.'}
               </p>
-              <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400 max-w-lg mx-auto leading-relaxed">
-                Sign in with Admin Upload to configure your GitHub repository folder and upload your first PC wallpaper with categories and tags.
+              <p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400 max-w-md mx-auto leading-relaxed">
+                New widescreen and ultrawide PC wallpapers will appear here as soon as they are published.
               </p>
-              <button
-                type="button"
-                onClick={() => setIsAdminOpen(true)}
-                className="mt-6 min-h-[42px] px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
-              >
-                <Upload className="w-4 h-4" />
-                <span>Admin Upload</span>
-              </button>
             </div>
           ) : filteredWallpapers.length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-7 gap-y-9 items-start">
@@ -779,7 +766,7 @@ export default function App() {
           <div className="flex items-center gap-3">
             <span className="font-semibold text-zinc-900 dark:text-zinc-100">Wall.7vn</span>
             <span aria-hidden="true">·</span>
-            <span>PC Wallpaper Archive</span>
+            <span>Curated PC Wallpaper Archive</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-4">
@@ -826,13 +813,13 @@ export default function App() {
         onDimensionsDetected={handleDimensionsDetected}
       />
 
-      {/* Admin Upload & GitHub Storage Modal */}
+      {/* Dedicated /admin Portal (hidden from public navigation) */}
       <AdminModal
         isOpen={isAdminOpen}
         adminToken={adminToken}
         wallpapers={allWallpapers}
         existingCategories={categories}
-        onClose={() => setIsAdminOpen(false)}
+        onClose={handleCloseAdmin}
         onTokenChange={setAdminToken}
         onRefreshWallpapers={loadWallpapers}
       />

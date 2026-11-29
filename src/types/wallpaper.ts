@@ -19,8 +19,6 @@ export interface GitHubSourceConfig {
 
 export interface AdminStatus {
   isClaimed: boolean;
-  hasEnvPassword: boolean;
-  hasGitHubToken: boolean;
   githubConfig: GitHubSourceConfig | null;
 }
 
@@ -42,7 +40,6 @@ export interface Wallpaper {
   sourceUrl?: string;
   fileName: string;
   repoPath?: string;
-  sha?: string;
   sourceType: 'github' | 'local-repo';
   description?: string;
 }

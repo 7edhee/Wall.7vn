@@ -7,3 +7,18 @@ coverage/
 .env*
 !.env.example
 data/
+data/admin-auth.json
+data/github-config.json
+admin-auth.json
+admin-auth.js
+password.json
+password.js
+*.password.json
+*.password.js
+
+# Uploaded wallpapers (keep folder structure and README)
+wallpapers/
+src/wallpapers/**/*
+!src/wallpapers/*/
+!src/wallpapers/README.md
+!src/wallpapers/**/.gitkeep

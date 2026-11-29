@@ -5,7 +5,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  ExternalLink,
   Monitor,
   Square,
   X,
@@ -221,17 +220,6 @@ export function WallpaperLightbox({
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
             <span className="font-mono truncate">{wallpaper.fileName}</span>
-            {wallpaper.sourceUrl && (
-              <a
-                href={wallpaper.sourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
-              >
-                <span>View on GitHub</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            )}
           </div>
         </div>
 
@@ -253,9 +241,6 @@ export function WallpaperLightbox({
                 <h2 className="mt-1 font-serif text-2xl font-medium tracking-tight text-zinc-950 dark:text-zinc-50">
                   {wallpaper.title}
                 </h2>
-                <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-                  Source: {wallpaper.artist}
-                </p>
               </div>
 
               <button

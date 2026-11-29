@@ -5,6 +5,7 @@ import {
   Lock,
   LogOut,
   Trash2,
+  Unlink,
   Upload,
   X,
 } from 'lucide-react';
@@ -47,15 +48,15 @@ export function AdminModal({
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
-  // GitHub destination form
+  // Public GitHub folder sync (zero tokens or env vars required)
   const [repoInput, setRepoInput] = useState('');
   const [branch, setBranch] = useState('main');
-  const [folder, setFolder] = useState('wallpapers');
+  const [folder, setFolder] = useState('src/wallpapers');
   const [configMsg, setConfigMsg] = useState<string | null>(null);
   const [configErr, setConfigErr] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
 
-  // Wallpaper upload form
+  // Wallpaper upload form -> saves directly into src/wallpapers/<Category>/
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
   const [detectedDims, setDetectedDims] = useState<string | null>(null);
@@ -84,7 +85,11 @@ export function AdminModal({
         if (data.githubConfig) {
           setRepoInput(`${data.githubConfig.owner}/${data.githubConfig.repo}`);
           setBranch(data.githubConfig.branch || 'main');
-          setFolder(data.githubConfig.folder || 'wallpapers');
+          setFolder(data.githubConfig.folder || 'src/wallpapers');
+        } else {
+          setRepoInput('');
+          setBranch('main');
+          setFolder('src/wallpapers');
         }
       })
       .catch(() => {
@@ -172,7 +177,7 @@ export function AdminModal({
       };
       if (!res.ok) {
         if (res.status === 401) onTokenChange(null);
-        setConfigErr(data.error || 'Failed to save GitHub destination.');
+        setConfigErr(data.error || 'Failed to save public GitHub folder.');
         return;
       }
       setStatus((prev) =>
@@ -183,12 +188,34 @@ export function AdminModal({
         setBranch(data.githubConfig.branch);
         setFolder(data.githubConfig.folder);
       }
-      setConfigMsg('GitHub folder destination saved.');
+      setConfigMsg('Public GitHub folder connected.');
       await onRefreshWallpapers();
     } catch {
       setConfigErr('Could not save GitHub configuration.');
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleDisconnectConfig = async () => {
+    if (!adminToken) return;
+    setConfigErr(null);
+    setConfigMsg(null);
+    const res = await fetch('/api/admin/config', {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+      },
+    });
+    if (res.ok) {
+      setStatus((prev) => (prev ? { ...prev, githubConfig: null } : prev));
+      setRepoInput('');
+      setBranch('main');
+      setFolder('src/wallpapers');
+      setConfigMsg('Disconnected public GitHub folder.');
+      await onRefreshWallpapers();
+    } else if (res.status === 401) {
+      onTokenChange(null);
     }
   };
 
@@ -247,7 +274,7 @@ export function AdminModal({
           fileName: selectedFile.name,
           base64Data: previewDataUrl,
           title: title.trim() || selectedFile.name,
-          category: category.trim() || 'General',
+          category: category.trim() || 'Landscapes',
           tags: tagsInput
             .split(',')
             .map((t) => t.trim())
@@ -280,7 +307,7 @@ export function AdminModal({
   };
 
   const handleDelete = async (wallpaper: Wallpaper) => {
-    if (!adminToken || !wallpaper.repoPath) return;
+    if (!adminToken || !wallpaper.repoPath || wallpaper.sourceType !== 'local-repo') return;
     setDeletingId(wallpaper.id);
     try {
       const res = await fetch('/api/admin/wallpaper', {
@@ -290,9 +317,7 @@ export function AdminModal({
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({
-          sourceType: wallpaper.sourceType,
           repoPath: wallpaper.repoPath,
-          sha: wallpaper.sha,
         }),
       });
       if (res.ok) {
@@ -305,11 +330,13 @@ export function AdminModal({
     }
   };
 
+  const localWallpapers = wallpapers.filter((w) => w.sourceType === 'local-repo');
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Admin wallpaper upload and GitHub storage"
+      aria-label="Admin wallpaper upload and folder manager"
       className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 backdrop-blur-sm p-4"
       onClick={onClose}
     >
@@ -324,10 +351,10 @@ export function AdminModal({
             </div>
             <div>
               <h2 className="font-serif text-xl font-medium tracking-tight text-zinc-950 dark:text-white">
-                Admin · Upload &amp; GitHub Storage
+                Admin · Wallpaper Manager
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Publish PC wallpapers directly into your GitHub repository folder.
+                Upload to <code className="font-mono">src/wallpapers/</code> or sync a public GitHub folder.
               </p>
             </div>
           </div>
@@ -366,8 +393,8 @@ export function AdminModal({
               </h3>
               <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
                 {status?.isClaimed
-                  ? 'Enter your admin password to upload wallpapers or manage your GitHub storage folder.'
-                  : 'Set your admin password once to lock upload and GitHub management controls.'}
+                  ? 'Enter your admin password to upload or manage wallpapers.'
+                  : 'Set your admin password once to lock upload and folder management controls.'}
               </p>
             </div>
 
@@ -429,16 +456,14 @@ export function AdminModal({
           </form>
         ) : (
           <div className="mt-6 space-y-8">
-            {/* Step 1: Upload Wallpaper */}
+            {/* Step 1: Upload Wallpaper to src/wallpapers/<Category>/ */}
             <form onSubmit={handleUploadSubmit} className="space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">
                   Upload New PC Wallpaper
                 </h3>
-                <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {status?.hasGitHubToken && status.githubConfig
-                    ? `Target: ${status.githubConfig.owner}/${status.githubConfig.repo}/${status.githubConfig.folder}`
-                    : 'Target: Repository wallpapers/ folder'}
+                <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400">
+                  src/wallpapers/{category.trim() || 'Landscapes'}/
                 </span>
               </div>
 
@@ -510,7 +535,7 @@ export function AdminModal({
                     htmlFor="upload-category"
                     className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                   >
-                    Category (GitHub Subfolder)
+                    Category Folder
                   </label>
                   <input
                     id="upload-category"
@@ -553,7 +578,7 @@ export function AdminModal({
                   type="text"
                   value={tagsInput}
                   onChange={(e) => setTagsInput(e.target.value)}
-                  placeholder="minimal, dark-oled, 4k, mountains"
+                  placeholder="alpine, mist, 4k"
                   className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm text-zinc-900 dark:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
                 />
               </div>
@@ -576,33 +601,23 @@ export function AdminModal({
                 className="min-h-[44px] px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
               >
                 <Upload className="w-4 h-4" />
-                <span>
-                  {uploading
-                    ? 'Uploading…'
-                    : status?.hasGitHubToken && status.githubConfig
-                      ? 'Commit to GitHub Folder'
-                      : 'Upload Wallpaper'}
-                </span>
+                <span>{uploading ? 'Uploading…' : 'Upload Wallpaper'}</span>
               </button>
             </form>
 
-            {/* Step 2: GitHub Repo Folder Destination */}
+            {/* Step 2: Optional Public GitHub Folder Sync */}
             <form
               onSubmit={handleSaveConfig}
               className="pt-6 border-t border-zinc-200 dark:border-zinc-800 space-y-4"
             >
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-zinc-950 dark:text-white flex items-center gap-2">
-                    <FolderGit2 className="w-4 h-4" />
-                    <span>GitHub Repository Destination</span>
-                  </h3>
-                  <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                    {status?.hasGitHubToken
-                      ? 'Server GitHub token is active. Uploads commit straight into this repository folder.'
-                      : 'Set GITHUB_TOKEN in Settings -> Secrets on the server to enable direct commits to your GitHub repository.'}
-                  </p>
-                </div>
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-950 dark:text-white flex items-center gap-2">
+                  <FolderGit2 className="w-4 h-4" />
+                  <span>Public GitHub Folder Sync (Optional)</span>
+                </h3>
+                <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
+                  Files uploaded directly to <code className="font-mono">src/wallpapers/</code> appear automatically. You can also connect a public GitHub folder URL below to mirror images uploaded on GitHub.com.
+                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -611,14 +626,14 @@ export function AdminModal({
                     htmlFor="gh-repo-url"
                     className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                   >
-                    Repository (owner/repo or URL)
+                    Public Repo (owner/repo or URL)
                   </label>
                   <input
                     id="gh-repo-url"
                     type="text"
                     value={repoInput}
                     onChange={(e) => setRepoInput(e.target.value)}
-                    placeholder="adheeexe/my-wallpapers"
+                    placeholder="username/wall7vn"
                     className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
                   />
                 </div>
@@ -650,7 +665,7 @@ export function AdminModal({
                     type="text"
                     value={folder}
                     onChange={(e) => setFolder(e.target.value)}
-                    placeholder="wallpapers"
+                    placeholder="src/wallpapers"
                     className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
                   />
                 </div>
@@ -665,23 +680,36 @@ export function AdminModal({
                 <p className="text-xs text-emerald-700 dark:text-emerald-400">{configMsg}</p>
               )}
 
-              <button
-                type="submit"
-                disabled={savingConfig || !repoInput.trim()}
-                className="min-h-[40px] px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-semibold text-zinc-900 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors cursor-pointer disabled:opacity-50"
-              >
-                {savingConfig ? 'Saving…' : 'Save GitHub Folder'}
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={savingConfig || !repoInput.trim()}
+                  className="min-h-[40px] px-4 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 text-xs font-semibold text-zinc-900 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {savingConfig ? 'Saving…' : 'Connect Public Folder'}
+                </button>
+
+                {status?.githubConfig && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDisconnectConfig()}
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Unlink className="w-3.5 h-3.5" />
+                    <span>Disconnect</span>
+                  </button>
+                )}
+              </div>
             </form>
 
-            {/* Step 3: Manage Uploaded Wallpapers */}
-            {wallpapers.length > 0 && (
+            {/* Step 3: Manage Stored Wallpapers in src/wallpapers/ */}
+            {localWallpapers.length > 0 && (
               <div className="pt-6 border-t border-zinc-200 dark:border-zinc-800 space-y-3">
                 <h3 className="text-sm font-semibold text-zinc-950 dark:text-white">
-                  Stored Wallpapers ({wallpapers.length})
+                  Uploaded in src/wallpapers/ ({localWallpapers.length})
                 </h3>
                 <div className="divide-y divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden">
-                  {wallpapers.map((item) => (
+                  {localWallpapers.map((item) => (
                     <div
                       key={item.id}
                       className="p-3 flex items-center justify-between gap-3 bg-white dark:bg-zinc-950"

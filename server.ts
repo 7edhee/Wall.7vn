@@ -1,21 +1,16 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import dotenv from 'dotenv';
 import express, { NextFunction, Request, Response } from 'express';
-
-dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
 const WORKSPACE_ROOT = process.cwd();
 const DATA_DIR = path.resolve(WORKSPACE_ROOT, 'data');
-const LOCAL_WALLPAPERS_DIR = path.resolve(WORKSPACE_ROOT, 'wallpapers');
 const SRC_WALLPAPERS_DIR = path.resolve(WORKSPACE_ROOT, 'src', 'wallpapers');
 const GITHUB_CONFIG_FILE = path.resolve(DATA_DIR, 'github-config.json');
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
 
-const SESSION_SECRET =
-  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
 const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|avif)$/i;
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -66,7 +61,6 @@ interface ServerWallpaper {
   sourceUrl?: string;
   fileName: string;
   repoPath?: string;
-  sha?: string;
   sourceType: 'github' | 'local-repo';
   description?: string;
 }
@@ -125,7 +119,11 @@ function validateGitHubConfig(raw: Partial<GitHubConfig>): GitHubConfig | null {
   return { owner, repo, branch, folder };
 }
 
-function parseRepoString(raw: string, branch = 'main', folder = 'wallpapers'): GitHubConfig | null {
+function parseRepoString(
+  raw: string,
+  branch = 'main',
+  folder = 'src/wallpapers'
+): GitHubConfig | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
@@ -171,16 +169,7 @@ function getGitHubConfig(): GitHubConfig | null {
       if (valid) return valid;
     }
   } catch {
-    // ignore invalid stored config
-  }
-
-  const envRepo = process.env.GITHUB_REPO?.trim();
-  if (envRepo) {
-    return parseRepoString(
-      envRepo,
-      process.env.GITHUB_BRANCH?.trim() || 'main',
-      process.env.GITHUB_FOLDER?.trim() || 'wallpapers'
-    );
+    return null;
   }
   return null;
 }
@@ -188,6 +177,12 @@ function getGitHubConfig(): GitHubConfig | null {
 function saveGitHubConfig(config: GitHubConfig): void {
   ensureDir(DATA_DIR);
   fs.writeFileSync(GITHUB_CONFIG_FILE, JSON.stringify(config, null, 2), 'utf8');
+}
+
+function deleteGitHubConfig(): void {
+  if (fs.existsSync(GITHUB_CONFIG_FILE)) {
+    fs.unlinkSync(GITHUB_CONFIG_FILE);
+  }
 }
 
 function getAdminAuthRecord(): AdminAuthRecord | null {
@@ -207,13 +202,6 @@ function hashPassword(password: string, salt: string): string {
 }
 
 function verifyPassword(password: string): boolean {
-  const envPass = process.env.ADMIN_PASSWORD?.trim();
-  if (envPass) {
-    const a = crypto.createHash('sha256').update(password).digest();
-    const b = crypto.createHash('sha256').update(envPass).digest();
-    return crypto.timingSafeEqual(a, b);
-  }
-
   const record = getAdminAuthRecord();
   if (!record) return false;
   const candidate = Buffer.from(hashPassword(password, record.salt), 'hex');
@@ -275,7 +263,7 @@ function parseFileMetadata(
   fileName: string,
   folderCategory?: string,
   manifestEntry?: ManifestEntry,
-  defaultArtist = 'Admin Collection'
+  defaultArtist = 'Wall.7vn'
 ): {
   title: string;
   category: string;
@@ -325,16 +313,28 @@ function parseFileMetadata(
   };
 }
 
+function readLocalManifest(dirPath: string): Record<string, ManifestEntry> {
+  const manifestPath = path.resolve(dirPath, 'manifest.json');
+  try {
+    if (!fs.existsSync(manifestPath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, ManifestEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
 function scanLocalDirectory(baseDir: string, urlPrefix: string): ServerWallpaper[] {
   if (!fs.existsSync(baseDir)) return [];
   const results: ServerWallpaper[] = [];
+  const rootManifest = readLocalManifest(baseDir);
 
   const entries = fs.readdirSync(baseDir, { withFileTypes: true });
   for (const entry of entries) {
     if (entry.isFile() && IMAGE_EXT_REGEX.test(entry.name)) {
       const fullPath = path.resolve(baseDir, entry.name);
       const stat = fs.statSync(fullPath);
-      const meta = parseFileMetadata(entry.name, undefined, undefined, 'Local Repository');
+      const meta = parseFileMetadata(entry.name, undefined, rootManifest[entry.name]);
       const encodedName = encodeURIComponent(entry.name);
       results.push({
         id: `local:${entry.name}`,
@@ -356,13 +356,15 @@ function scanLocalDirectory(baseDir: string, urlPrefix: string): ServerWallpaper
       });
     } else if (entry.isDirectory()) {
       const subDir = path.resolve(baseDir, entry.name);
+      const subManifest = readLocalManifest(subDir);
       const subEntries = fs.readdirSync(subDir, { withFileTypes: true });
       for (const sub of subEntries) {
         if (sub.isFile() && IMAGE_EXT_REGEX.test(sub.name)) {
           const fullPath = path.resolve(subDir, sub.name);
           const stat = fs.statSync(fullPath);
-          const meta = parseFileMetadata(sub.name, entry.name, undefined, 'Local Repository');
           const rel = `${entry.name}/${sub.name}`;
+          const manifestEntry = rootManifest[rel] ?? subManifest[sub.name];
+          const meta = parseFileMetadata(sub.name, entry.name, manifestEntry);
           const encodedRel = `${encodeURIComponent(entry.name)}/${encodeURIComponent(sub.name)}`;
           results.push({
             id: `local:${rel}`,
@@ -389,17 +391,10 @@ function scanLocalDirectory(baseDir: string, urlPrefix: string): ServerWallpaper
   return results;
 }
 
-function githubHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'Wall7vn-Archive',
-  };
-  const token = process.env.GITHUB_TOKEN?.trim();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-  return headers;
-}
+const PUBLIC_GITHUB_HEADERS: Record<string, string> = {
+  Accept: 'application/vnd.github+json',
+  'User-Agent': 'Wall7vn-Archive',
+};
 
 async function fetchGitHubDirectory(
   config: GitHubConfig,
@@ -416,13 +411,13 @@ async function fetchGitHubDirectory(
     config.branch
   )}`;
 
-  const res = await fetch(url, { headers: githubHeaders() });
+  const res = await fetch(url, { headers: PUBLIC_GITHUB_HEADERS });
   if (!res.ok) {
     if (res.status === 404) {
       return [];
     }
-    if (res.status === 401 || res.status === 403) {
-      throw new Error('GitHub authentication or API rate limit rejected the request.');
+    if (res.status === 403) {
+      throw new Error('GitHub public API rate limit reached. Try again shortly.');
     }
     throw new Error(`GitHub API error (${res.status}).`);
   }
@@ -448,7 +443,7 @@ async function fetchGitHubManifest(
     )}`;
     const res = await fetch(url, {
       headers: {
-        ...githubHeaders(),
+        ...PUBLIC_GITHUB_HEADERS,
         Accept: 'application/vnd.github.raw+json',
       },
     });
@@ -511,12 +506,7 @@ async function fetchGitHubWallpapers(config: GitHubConfig): Promise<ServerWallpa
 
   return collected.map(({ item, categoryFolder, relPath }) => {
     const manifestEntry = manifestMap[relPath] ?? manifestMap[item.name];
-    const meta = parseFileMetadata(
-      item.name,
-      categoryFolder,
-      manifestEntry,
-      `${config.owner}/${config.repo}`
-    );
+    const meta = parseFileMetadata(item.name, categoryFolder, manifestEntry, 'Wall.7vn');
     const proxiedUrl = `/api/github-image?path=${encodeURIComponent(item.path)}`;
 
     return {
@@ -532,10 +522,8 @@ async function fetchGitHubWallpapers(config: GitHubConfig): Promise<ServerWallpa
       tags: meta.tags,
       imageUrl: proxiedUrl,
       downloadUrl: proxiedUrl,
-      sourceUrl: item.html_url,
       fileName: item.name,
       repoPath: item.path,
-      sha: item.sha,
       sourceType: 'github',
       description: meta.description,
     };
@@ -544,27 +532,18 @@ async function fetchGitHubWallpapers(config: GitHubConfig): Promise<ServerWallpa
 
 function detectImageTypeFromBuffer(buf: Buffer): { valid: boolean; ext: string; mime: string } {
   if (buf.length < 12) return { valid: false, ext: '', mime: '' };
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47
-  ) {
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
     return { valid: true, ext: 'png', mime: 'image/png' };
   }
-  // JPEG: FF D8 FF
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
     return { valid: true, ext: 'jpg', mime: 'image/jpeg' };
   }
-  // WEBP: RIFF....WEBP
   if (
     buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
     buf.subarray(8, 12).toString('ascii') === 'WEBP'
   ) {
     return { valid: true, ext: 'webp', mime: 'image/webp' };
   }
-  // AVIF: ....ftypavif / ftypavis
   if (
     buf.subarray(4, 8).toString('ascii') === 'ftyp' &&
     (buf.subarray(8, 12).toString('ascii') === 'avif' ||
@@ -579,38 +558,64 @@ async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json({ limit: '22mb' }));
 
-  // Serve locally stored uploads safely
-  ensureDir(LOCAL_WALLPAPERS_DIR);
-  app.use('/uploads', express.static(LOCAL_WALLPAPERS_DIR, { fallthrough: true }));
+  // Serve image files stored inside src/wallpapers/ safely
+  ensureDir(SRC_WALLPAPERS_DIR);
+  app.get('/repo-wallpapers/*', (req: Request, res: Response) => {
+    const rawParam = (req.params as Record<string, string>)[0] ?? '';
+    const decodedRel = decodeURIComponent(rawParam).replace(/^\/+/, '');
+    if (!decodedRel || decodedRel.includes('..') || !IMAGE_EXT_REGEX.test(decodedRel)) {
+      res.status(404).send('Not found');
+      return;
+    }
+    const resolved = safeResolveInside(SRC_WALLPAPERS_DIR, decodedRel);
+    if (!resolved || !fs.existsSync(resolved)) {
+      res.status(404).send('Not found');
+      return;
+    }
+    res.sendFile(resolved);
+  });
 
-  // Public: Fetch all wallpapers from configured GitHub repo folder + local wallpapers folder
+  // Public: Fetch all wallpapers from src/wallpapers/ + optional public GitHub folder
   app.get('/api/wallpapers', async (_req: Request, res: Response) => {
     try {
       const config = getGitHubConfig();
-      const localItems = scanLocalDirectory(LOCAL_WALLPAPERS_DIR, '/uploads');
+      const localItems = scanLocalDirectory(SRC_WALLPAPERS_DIR, '/repo-wallpapers');
       const githubItems = config ? await fetchGitHubWallpapers(config) : [];
 
-      res.json({
-        wallpapers: [...githubItems, ...localItems],
-        githubConfig: config,
-        hasGitHubToken: Boolean(process.env.GITHUB_TOKEN?.trim()),
-      });
+      const seenRel = new Set<string>();
+      const prefix = config?.folder ? `${config.folder}/` : '';
+      const merged: ServerWallpaper[] = [];
+
+      for (const item of localItems) {
+        const relKey = item.repoPath || item.fileName;
+        seenRel.add(relKey);
+        merged.push(item);
+      }
+
+      for (const item of githubItems) {
+        const relKey =
+          prefix && item.repoPath?.startsWith(prefix)
+            ? item.repoPath.slice(prefix.length)
+            : item.repoPath || item.fileName;
+        if (!seenRel.has(relKey)) {
+          merged.push(item);
+        }
+      }
+
+      res.json({ wallpapers: merged });
     } catch (err) {
       res.status(502).json({
-        error:
-          err instanceof Error ? err.message : 'Unable to load wallpapers from GitHub.',
-        wallpapers: scanLocalDirectory(LOCAL_WALLPAPERS_DIR, '/uploads'),
-        githubConfig: getGitHubConfig(),
-        hasGitHubToken: Boolean(process.env.GITHUB_TOKEN?.trim()),
+        error: err instanceof Error ? err.message : 'Unable to load wallpapers.',
+        wallpapers: scanLocalDirectory(SRC_WALLPAPERS_DIR, '/repo-wallpapers'),
       });
     }
   });
 
-  // Public proxy for GitHub repository images (supports private repos safely without leaking GITHUB_TOKEN)
+  // Public proxy for images from the configured public GitHub folder
   app.get('/api/github-image', async (req: Request, res: Response) => {
     const config = getGitHubConfig();
     if (!config) {
-      res.status(404).send('GitHub repository not configured.');
+      res.status(404).send('Not found.');
       return;
     }
 
@@ -645,12 +650,12 @@ async function startServer(): Promise<void> {
     try {
       const ghRes = await fetch(url, {
         headers: {
-          ...githubHeaders(),
+          ...PUBLIC_GITHUB_HEADERS,
           Accept: 'application/vnd.github.raw+json',
         },
       });
       if (!ghRes.ok) {
-        res.status(ghRes.status).send('Image could not be retrieved from GitHub.');
+        res.status(ghRes.status).send('Image could not be retrieved.');
         return;
       }
 
@@ -661,24 +666,20 @@ async function startServer(): Promise<void> {
       res.setHeader('Cache-Control', 'public, max-age=300');
       res.send(buf);
     } catch {
-      res.status(502).send('Failed to fetch image from GitHub.');
+      res.status(502).send('Failed to fetch image.');
     }
   });
 
-  // Admin status & auth endpoints
+  // Admin status & password auth endpoints (zero env vars required)
   app.get('/api/admin/status', (_req: Request, res: Response) => {
-    const hasEnvPassword = Boolean(process.env.ADMIN_PASSWORD?.trim());
-    const hasClaimedHash = Boolean(getAdminAuthRecord());
     res.json({
-      isClaimed: hasEnvPassword || hasClaimedHash,
-      hasEnvPassword,
-      hasGitHubToken: Boolean(process.env.GITHUB_TOKEN?.trim()),
+      isClaimed: Boolean(getAdminAuthRecord()),
       githubConfig: getGitHubConfig(),
     });
   });
 
   app.post('/api/admin/claim', (req: Request, res: Response) => {
-    if (process.env.ADMIN_PASSWORD?.trim() || getAdminAuthRecord()) {
+    if (getAdminAuthRecord()) {
       res.status(409).json({ error: 'Admin password has already been claimed.' });
       return;
     }
@@ -706,16 +707,16 @@ async function startServer(): Promise<void> {
     res.json({ token: signAdminToken() });
   });
 
-  // Admin: Save target GitHub repo & folder configuration
+  // Admin: Save or clear optional public GitHub folder sync
   app.post('/api/admin/config', requireAdmin, (req: Request, res: Response) => {
     const repoInput = typeof req.body?.repoInput === 'string' ? req.body.repoInput : '';
     const branch = typeof req.body?.branch === 'string' ? req.body.branch : 'main';
-    const folder = typeof req.body?.folder === 'string' ? req.body.folder : 'wallpapers';
+    const folder = typeof req.body?.folder === 'string' ? req.body.folder : 'src/wallpapers';
 
     const parsed = parseRepoString(repoInput, branch, folder);
     if (!parsed) {
       res.status(400).json({
-        error: 'Enter a valid GitHub repository (owner/repo) or folder URL.',
+        error: 'Enter a valid public GitHub repository (owner/repo) or folder URL.',
       });
       return;
     }
@@ -724,12 +725,17 @@ async function startServer(): Promise<void> {
     res.json({ githubConfig: parsed });
   });
 
-  // Admin: Upload PC wallpaper directly to GitHub repo folder (or local wallpapers/ if token not set yet)
-  app.post('/api/admin/upload', requireAdmin, async (req: Request, res: Response) => {
+  app.delete('/api/admin/config', requireAdmin, (_req: Request, res: Response) => {
+    deleteGitHubConfig();
+    res.json({ ok: true });
+  });
+
+  // Admin: Upload PC wallpaper directly into src/wallpapers/<Category>/<title>__<tags>.<ext>
+  app.post('/api/admin/upload', requireAdmin, (req: Request, res: Response) => {
     try {
       const rawData = typeof req.body?.base64Data === 'string' ? req.body.base64Data : '';
       const rawTitle = typeof req.body?.title === 'string' ? req.body.title : '';
-      const rawCategory = typeof req.body?.category === 'string' ? req.body.category : 'General';
+      const rawCategory = typeof req.body?.category === 'string' ? req.body.category : 'Landscapes';
       const rawTags: string[] = Array.isArray(req.body?.tags)
         ? (req.body.tags as unknown[]).map((t) => String(t))
         : typeof req.body?.tags === 'string'
@@ -755,7 +761,7 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const safeCategory = sanitizeSegment(toTitleCase(rawCategory), 'General');
+      const safeCategory = sanitizeSegment(toTitleCase(rawCategory), 'Landscapes');
       const safeSlug = slugify(rawTitle) || `wallpaper-${Date.now()}`;
       const cleanTags = rawTags
         .map((t) => slugify(t))
@@ -767,67 +773,7 @@ async function startServer(): Promise<void> {
           ? `${safeSlug}__${cleanTags.join('-')}.${detected.ext}`
           : `${safeSlug}.${detected.ext}`;
 
-      const githubToken = process.env.GITHUB_TOKEN?.trim();
-      const config = getGitHubConfig();
-
-      if (githubToken && config) {
-        const prefix = config.folder ? `${config.folder}/` : '';
-        const targetRepoPath = `${prefix}${safeCategory}/${fileName}`;
-        const encodedTarget = targetRepoPath
-          .split('/')
-          .map((s) => encodeURIComponent(s))
-          .join('/');
-
-        // Check if file already exists to include sha on update
-        let existingSha: string | undefined;
-        const checkRes = await fetch(
-          `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(
-            config.repo
-          )}/contents/${encodedTarget}?ref=${encodeURIComponent(config.branch)}`,
-          { headers: githubHeaders() }
-        );
-        if (checkRes.ok) {
-          const existing = (await checkRes.json()) as { sha?: string };
-          existingSha = existing.sha;
-        }
-
-        const commitRes = await fetch(
-          `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(
-            config.repo
-          )}/contents/${encodedTarget}`,
-          {
-            method: 'PUT',
-            headers: {
-              ...githubHeaders(),
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              message: `Upload ${safeCategory}/${fileName} via Wall.7vn`,
-              content: buffer.toString('base64'),
-              branch: config.branch,
-              ...(existingSha ? { sha: existingSha } : {}),
-            }),
-          }
-        );
-
-        if (!commitRes.ok) {
-          const errBody = await commitRes.text();
-          res.status(commitRes.status).json({
-            error: `GitHub upload failed (${commitRes.status}): ${errBody.slice(0, 180)}`,
-          });
-          return;
-        }
-
-        res.json({
-          mode: 'github',
-          path: targetRepoPath,
-          message: `Committed ${targetRepoPath} to ${config.owner}/${config.repo}.`,
-        });
-        return;
-      }
-
-      // Local fallback inside repository wallpapers/ directory if GITHUB_TOKEN is not yet configured
-      const categoryDir = safeResolveInside(LOCAL_WALLPAPERS_DIR, safeCategory);
+      const categoryDir = safeResolveInside(SRC_WALLPAPERS_DIR, safeCategory);
       if (!categoryDir) {
         res.status(400).json({ error: 'Invalid category folder name.' });
         return;
@@ -841,11 +787,8 @@ async function startServer(): Promise<void> {
       fs.writeFileSync(destFile, buffer);
 
       res.json({
-        mode: 'local',
-        path: `${safeCategory}/${fileName}`,
-        message: config
-          ? 'Saved locally in wallpapers/. Add GITHUB_TOKEN in Settings -> Secrets to push directly to your GitHub repo.'
-          : 'Saved locally in wallpapers/. Configure your GitHub repo and GITHUB_TOKEN in Secrets to store directly on GitHub.',
+        path: `src/wallpapers/${safeCategory}/${fileName}`,
+        message: `Saved to src/wallpapers/${safeCategory}/${fileName}.`,
       });
     } catch (err) {
       res.status(500).json({
@@ -854,72 +797,20 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Admin: Delete wallpaper from GitHub repo folder or local folder
-  app.delete('/api/admin/wallpaper', requireAdmin, async (req: Request, res: Response) => {
+  // Admin: Delete uploaded wallpaper from src/wallpapers/
+  app.delete('/api/admin/wallpaper', requireAdmin, (req: Request, res: Response) => {
     try {
-      const sourceType = req.body?.sourceType === 'github' ? 'github' : 'local-repo';
       const repoPath: string =
         typeof req.body?.repoPath === 'string' ? (req.body.repoPath as string).trim() : '';
-      const sha: string =
-        typeof req.body?.sha === 'string' ? (req.body.sha as string).trim() : '';
 
       if (!repoPath || repoPath.includes('..')) {
         res.status(400).json({ error: 'Invalid wallpaper path.' });
         return;
       }
 
-      if (sourceType === 'github') {
-        const token = process.env.GITHUB_TOKEN?.trim();
-        const config = getGitHubConfig();
-        if (!token || !config) {
-          res.status(400).json({ error: 'GITHUB_TOKEN and repository must be configured to delete from GitHub.' });
-          return;
-        }
-        if (!sha) {
-          res.status(400).json({ error: 'Missing GitHub file SHA.' });
-          return;
-        }
-        if (config.folder && !repoPath.startsWith(`${config.folder}/`)) {
-          res.status(403).json({ error: 'Cannot delete files outside the configured folder.' });
-          return;
-        }
-
-        const encodedTarget = repoPath
-          .split('/')
-          .filter(Boolean)
-          .map((s) => encodeURIComponent(s))
-          .join('/');
-
-        const delRes = await fetch(
-          `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(
-            config.repo
-          )}/contents/${encodedTarget}`,
-          {
-            method: 'DELETE',
-            headers: {
-              ...githubHeaders(),
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              message: `Remove ${repoPath} via Wall.7vn`,
-              sha,
-              branch: config.branch,
-            }),
-          }
-        );
-
-        if (!delRes.ok) {
-          res.status(delRes.status).json({ error: `GitHub delete failed (${delRes.status}).` });
-          return;
-        }
-
-        res.json({ ok: true });
-        return;
-      }
-
-      const resolvedLocal = safeResolveInside(LOCAL_WALLPAPERS_DIR, repoPath);
+      const resolvedLocal = safeResolveInside(SRC_WALLPAPERS_DIR, repoPath);
       if (!resolvedLocal || !fs.existsSync(resolvedLocal)) {
-        res.status(404).json({ error: 'Local wallpaper not found.' });
+        res.status(404).json({ error: 'Wallpaper not found.' });
         return;
       }
       fs.unlinkSync(resolvedLocal);
@@ -930,9 +821,6 @@ async function startServer(): Promise<void> {
       });
     }
   });
-
-  // Also ignore unused SRC_WALLPAPERS_DIR reference or scan it if present
-  void SRC_WALLPAPERS_DIR;
 
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(WORKSPACE_ROOT, 'dist');
