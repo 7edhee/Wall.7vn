@@ -11,11 +11,11 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index"
+      "destination": "/api/index?__vpath=/api/$1"
     },
     {
       "source": "/repo-wallpapers/(.*)",
-      "destination": "/api/index"
+      "destination": "/api/index?__vpath=/repo-wallpapers/$1"
     },
     {
       "source": "/submit",

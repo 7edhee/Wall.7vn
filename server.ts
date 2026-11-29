@@ -973,51 +973,79 @@ export function createApiApp(): express.Express {
   });
 
   // Public: Submit a PC wallpaper (PNG or JPEG only) into the staging review queue
-  app.post('/api/submissions', (req: Request, res: Response) => {
-    try {
-      const existingQueue = readPendingSubmissions();
-      if (existingQueue.length >= MAX_PENDING_SUBMISSIONS) {
-        res.status(503).json({
-          error: 'The submission queue is temporarily full. Please try again later.',
-        });
-        return;
-      }
+  app.post(
+    '/api/submissions',
+    express.raw({ type: ['image/png', 'image/jpeg', 'application/octet-stream'], limit: '16mb' }),
+    (req: Request, res: Response) => {
+      try {
+        const existingQueue = readPendingSubmissions();
+        if (existingQueue.length >= MAX_PENDING_SUBMISSIONS) {
+          res.status(503).json({
+            error: 'The submission queue is temporarily full. Please try again later.',
+          });
+          return;
+        }
 
-      const rawData = typeof req.body?.base64Data === 'string' ? req.body.base64Data : '';
-      const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
-      const rawCategory =
-        typeof req.body?.category === 'string' ? req.body.category.trim() : 'Landscapes';
-      const rawArtist =
-        typeof req.body?.artist === 'string' ? req.body.artist.trim().slice(0, 80) : '';
-      const rawDescription =
-        typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 400) : '';
-      const rawFileName =
-        typeof req.body?.fileName === 'string' ? req.body.fileName.trim().slice(0, 140) : '';
-      const rawTags: string[] = Array.isArray(req.body?.tags)
-        ? (req.body.tags as unknown[]).map((t) => String(t))
-        : typeof req.body?.tags === 'string'
-          ? (req.body.tags as string).split(/[,]+/)
-          : [];
+        let meta: Record<string, unknown> = {};
+        let buffer: Buffer;
 
-      const rawWidth = typeof req.body?.width === 'number' && Number.isFinite(req.body.width)
-        ? Math.max(0, Math.round(req.body.width))
-        : undefined;
-      const rawHeight = typeof req.body?.height === 'number' && Number.isFinite(req.body.height)
-        ? Math.max(0, Math.round(req.body.height))
-        : undefined;
+        if (Buffer.isBuffer(req.body)) {
+          buffer = req.body;
+          const rawMetaHeader = req.headers['x-submission-meta'];
+          if (typeof rawMetaHeader === 'string' && rawMetaHeader.trim()) {
+            try {
+              const decoded = Buffer.from(rawMetaHeader.trim(), 'base64').toString('utf8');
+              const parsed = JSON.parse(decoded) as unknown;
+              if (parsed && typeof parsed === 'object') {
+                meta = parsed as Record<string, unknown>;
+              }
+            } catch {
+              res.status(400).json({ error: 'Invalid submission metadata.' });
+              return;
+            }
+          }
+        } else {
+          meta = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+            string,
+            unknown
+          >;
+          const rawData = typeof meta.base64Data === 'string' ? meta.base64Data : '';
+          if (!rawData) {
+            res.status(400).json({ error: 'Please select a PNG or JPEG wallpaper file.' });
+            return;
+          }
+          const cleanBase64 = rawData.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+          buffer = Buffer.from(cleanBase64, 'base64');
+        }
 
-      if (!rawData) {
-        res.status(400).json({ error: 'Please select a PNG or JPEG wallpaper file.' });
-        return;
-      }
+        const rawTitle = typeof meta.title === 'string' ? meta.title.trim() : '';
+        const rawCategory =
+          typeof meta.category === 'string' ? meta.category.trim() : 'Landscapes';
+        const rawArtist =
+          typeof meta.artist === 'string' ? meta.artist.trim().slice(0, 80) : '';
+        const rawDescription =
+          typeof meta.description === 'string' ? meta.description.trim().slice(0, 400) : '';
+        const rawFileName =
+          typeof meta.fileName === 'string' ? meta.fileName.trim().slice(0, 140) : '';
+        const rawTags: string[] = Array.isArray(meta.tags)
+          ? (meta.tags as unknown[]).map((t) => String(t))
+          : typeof meta.tags === 'string'
+            ? (meta.tags as string).split(/[,]+/)
+            : [];
 
-      const cleanBase64 = rawData.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
-      const buffer = Buffer.from(cleanBase64, 'base64');
+        const rawWidth =
+          typeof meta.width === 'number' && Number.isFinite(meta.width)
+            ? Math.max(0, Math.round(meta.width))
+            : undefined;
+        const rawHeight =
+          typeof meta.height === 'number' && Number.isFinite(meta.height)
+            ? Math.max(0, Math.round(meta.height))
+            : undefined;
 
-      if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
-        res.status(400).json({ error: 'Image must be between 1 byte and 15 MB.' });
-        return;
-      }
+        if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+          res.status(400).json({ error: 'Image must be between 1 byte and 15 MB.' });
+          return;
+        }
 
       const detected = detectImageTypeFromBuffer(buffer);
       if (!detected.valid || (detected.ext !== 'png' && detected.ext !== 'jpg')) {

@@ -568,11 +568,23 @@ export function AdminModal({
           }),
         });
 
-        const data = (await res.json()) as {
+        const rawText = await res.text();
+        let data: {
           path?: string;
           message?: string;
           error?: string;
-        };
+        } = {};
+        if (rawText.trim().startsWith('{')) {
+          try {
+            data = JSON.parse(rawText) as {
+              path?: string;
+              message?: string;
+              error?: string;
+            };
+          } catch {
+            // Non-JSON response body
+          }
+        }
 
         if (!res.ok) {
           if (res.status === 401) {
@@ -585,9 +597,17 @@ export function AdminModal({
             failCount += 1;
             break;
           }
+          if (res.status === 413) {
+            updateBatchItem(item.localId, {
+              status: 'error',
+              error: 'File exceeds the 4.5 MB hosted upload limit (HTTP 413).',
+            });
+            failCount += 1;
+            continue;
+          }
           updateBatchItem(item.localId, {
             status: 'error',
-            error: data.error || 'Upload failed.',
+            error: data.error || `Upload failed (HTTP ${res.status}).`,
           });
           failCount += 1;
         } else {
@@ -598,10 +618,13 @@ export function AdminModal({
           });
           successCount += 1;
         }
-      } catch {
+      } catch (err) {
         updateBatchItem(item.localId, {
           status: 'error',
-          error: 'Network error during upload.',
+          error:
+            err instanceof Error && err.message
+              ? `Upload error: ${err.message}`
+              : 'Network error during upload.',
         });
         failCount += 1;
       }

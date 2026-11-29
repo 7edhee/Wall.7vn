@@ -117,6 +117,54 @@ export function SubmitWallpaperSection({
     if (file) handleFileSelected(file);
   };
 
+  const encodeUtf8Base64 = (obj: Record<string, unknown>): string => {
+    const json = JSON.stringify(obj);
+    const bytes = new TextEncoder().encode(json);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  };
+
+  const compressToUnderLimit = async (
+    dataUrl: string,
+    targetMaxBytes: number
+  ): Promise<{ blob: Blob; width: number; height: number } | null> => {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = async () => {
+        const maxWidth = 3840;
+        const scale = img.naturalWidth > maxWidth ? maxWidth / img.naturalWidth : 1;
+        const width = Math.max(1, Math.round(img.naturalWidth * scale));
+        const height = Math.max(1, Math.round(img.naturalHeight * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+
+        for (const quality of [0.92, 0.85, 0.78, 0.7]) {
+          const blob = await new Promise<Blob | null>((r) =>
+            canvas.toBlob((b) => r(b), 'image/jpeg', quality)
+          );
+          if (blob && blob.size <= targetMaxBytes) {
+            resolve({ blob, width, height });
+            return;
+          }
+        }
+        resolve(null);
+      };
+      img.onerror = () => resolve(null);
+      img.src = dataUrl;
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedFile || !previewDataUrl) {
@@ -128,29 +176,82 @@ export function SubmitWallpaperSection({
     setSubmitError(null);
     setSubmitSuccess(null);
 
-    try {
-      const res = await fetch('/api/submissions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fileName: selectedFile.name,
-          base64Data: previewDataUrl,
-          title: title.trim() || cleanDefaultTitle(selectedFile.name),
-          category: category.trim() || 'Landscapes',
-          tags: tagsInput
-            .split(',')
-            .map((t) => t.trim())
-            .filter(Boolean),
-          artist: artist.trim(),
-          description: description.trim(),
-          width: dimensions?.width,
-          height: dimensions?.height,
-        }),
+    const postBinary = async (
+      payload: Blob,
+      contentType: string,
+      fileName: string,
+      width?: number,
+      height?: number
+    ) => {
+      const metaHeader = encodeUtf8Base64({
+        fileName,
+        title: title.trim() || cleanDefaultTitle(selectedFile.name),
+        category: category.trim() || 'Landscapes',
+        tags: tagsInput
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+        artist: artist.trim(),
+        description: description.trim(),
+        width,
+        height,
       });
 
-      const data = (await res.json()) as { message?: string; error?: string };
+      return fetch('/api/submissions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': contentType,
+          'X-Submission-Meta': metaHeader,
+        },
+        body: payload,
+      });
+    };
+
+    try {
+      const initialType =
+        selectedFile.type === 'image/png' || /\.png$/i.test(selectedFile.name)
+          ? 'image/png'
+          : 'image/jpeg';
+
+      let res = await postBinary(
+        selectedFile,
+        initialType,
+        selectedFile.name,
+        dimensions?.width,
+        dimensions?.height
+      );
+
+      // If hosting enforces a ~4.5 MB request cap (HTTP 413), optimize once to fit under 3.8 MB
+      if (res.status === 413) {
+        const optimized = await compressToUnderLimit(previewDataUrl, 3.8 * 1024 * 1024);
+        if (optimized) {
+          const jpgName = selectedFile.name.replace(/\.[^.]+$/, '') + '.jpg';
+          res = await postBinary(
+            optimized.blob,
+            'image/jpeg',
+            jpgName,
+            optimized.width,
+            optimized.height
+          );
+        }
+      }
+
+      const rawText = await res.text();
+      let data: { message?: string; error?: string } = {};
+      if (rawText.trim().startsWith('{')) {
+        try {
+          data = JSON.parse(rawText) as { message?: string; error?: string };
+        } catch {
+          // Ignore non-JSON error body
+        }
+      }
+
       if (!res.ok) {
-        setSubmitError(data.error || 'Could not submit wallpaper.');
+        if (res.status === 413) {
+          setSubmitError('Image is too large for the server upload limit (max ~4 MB on hosted plans).');
+          return;
+        }
+        setSubmitError(data.error || `Upload failed (HTTP ${res.status}). Please try again.`);
         return;
       }
 
@@ -162,8 +263,12 @@ export function SubmitWallpaperSection({
       setTagsInput('');
       setArtist('');
       setDescription('');
-    } catch {
-      setSubmitError('Network error while submitting your wallpaper.');
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error && err.message
+          ? `Could not reach upload service (${err.message}).`
+          : 'Could not reach upload service. Please try again.'
+      );
     } finally {
       setSubmitting(false);
     }
