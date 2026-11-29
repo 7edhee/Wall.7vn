@@ -1,24 +1,15 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createRequire } from 'node:module';
+import { createApiApp } from './_app.js';
 
-if (
-  typeof (globalThis as Record<string, unknown>).require === 'undefined' &&
-  typeof import.meta?.url === 'string'
-) {
-  (globalThis as Record<string, unknown>).require = createRequire(import.meta.url);
-}
+let cachedApp = null;
 
-let cachedApp: ReturnType<typeof import('../server')['createApiApp']> | null = null;
-
-async function getApp() {
+function getApp() {
   if (!cachedApp) {
-    const { createApiApp } = await import('../server');
     cachedApp = createApiApp();
   }
   return cachedApp;
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse) {
+export default async function handler(req, res) {
   try {
     if (req.url) {
       const parsed = new URL(req.url, 'http://localhost');
@@ -30,8 +21,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
-    const app = await getApp();
-    await new Promise<void>((resolve) => {
+    const app = getApp();
+    await new Promise((resolve) => {
       let settled = false;
       const done = () => {
         if (settled) return;
@@ -40,7 +31,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       };
       res.once('finish', done);
       res.once('close', done);
-      app(req as Parameters<typeof app>[0], res as Parameters<typeof app>[1]);
+      app(req, res);
     });
   } catch (err) {
     if (!res.headersSent) {

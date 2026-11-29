@@ -239,8 +239,19 @@ export function AdminModal({
     setSubmissionErr(null);
 
     fetch('/api/admin/status')
-      .then((res) => res.json())
-      .then((data: AdminStatus) => {
+      .then(async (res) => {
+        const text = await res.text();
+        let data: (AdminStatus & { error?: string }) | null = null;
+        if (text.trim().startsWith('{')) {
+          try {
+            data = JSON.parse(text) as AdminStatus & { error?: string };
+          } catch {
+            // Non-JSON response
+          }
+        }
+        if (!res.ok || !data) {
+          throw new Error(data?.error || `Could not load admin status (HTTP ${res.status}).`);
+        }
         setStatus(data);
         if (data.githubConfig) {
           setRepoInput(`${data.githubConfig.owner}/${data.githubConfig.repo}`);
@@ -252,8 +263,8 @@ export function AdminModal({
           setFolder('src/wallpapers');
         }
       })
-      .catch(() => {
-        setAuthError('Could not load admin status.');
+      .catch((err) => {
+        setAuthError(err instanceof Error ? err.message : 'Could not load admin status.');
       })
       .finally(() => setLoadingStatus(false));
   }, [isOpen]);
@@ -342,9 +353,17 @@ export function AdminModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-      const data = (await res.json()) as { token?: string; error?: string };
+      const text = await res.text();
+      let data: { token?: string; error?: string } = {};
+      if (text.trim().startsWith('{')) {
+        try {
+          data = JSON.parse(text) as { token?: string; error?: string };
+        } catch {
+          // Non-JSON response
+        }
+      }
       if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Authentication failed.');
+        setAuthError(data.error || `Authentication failed (HTTP ${res.status}).`);
         return;
       }
       onTokenChange(data.token);
@@ -373,13 +392,24 @@ export function AdminModal({
         },
         body: JSON.stringify({ repoInput, branch, folder }),
       });
-      const data = (await res.json()) as {
+      const text = await res.text();
+      let data: {
         githubConfig?: AdminStatus['githubConfig'];
         error?: string;
-      };
+      } = {};
+      if (text.trim().startsWith('{')) {
+        try {
+          data = JSON.parse(text) as {
+            githubConfig?: AdminStatus['githubConfig'];
+            error?: string;
+          };
+        } catch {
+          // Non-JSON response
+        }
+      }
       if (!res.ok) {
         if (res.status === 401) onTokenChange(null);
-        setConfigErr(data.error || 'Failed to save public GitHub folder.');
+        setConfigErr(data.error || `Failed to save public GitHub folder (HTTP ${res.status}).`);
         return;
       }
       setStatus((prev) =>
@@ -545,28 +575,101 @@ export function AdminModal({
     let failCount = 0;
     let unauthorized = false;
 
+    const encodeUtf8Base64 = (obj: Record<string, unknown>): string => {
+      const json = JSON.stringify(obj);
+      const bytes = new TextEncoder().encode(json);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 1) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      return btoa(binary);
+    };
+
+    const compressToUnderLimit = (
+      dataUrl: string,
+      targetMaxBytes: number
+    ): Promise<Blob | null> =>
+      new Promise((resolve) => {
+        const img = new Image();
+        img.onload = async () => {
+          const maxWidth = 3840;
+          const scale = img.naturalWidth > maxWidth ? maxWidth / img.naturalWidth : 1;
+          const width = Math.max(1, Math.round(img.naturalWidth * scale));
+          const height = Math.max(1, Math.round(img.naturalHeight * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          for (const quality of [0.92, 0.85, 0.78, 0.7]) {
+            const blob = await new Promise<Blob | null>((r) =>
+              canvas.toBlob((b) => r(b), 'image/jpeg', quality)
+            );
+            if (blob && blob.size <= targetMaxBytes) {
+              resolve(blob);
+              return;
+            }
+          }
+          resolve(null);
+        };
+        img.onerror = () => resolve(null);
+        img.src = dataUrl;
+      });
+
     for (const item of uploadable) {
       updateBatchItem(item.localId, { status: 'uploading', error: undefined });
       try {
-        const res = await fetch('/api/admin/upload', {
+        const metaHeader = encodeUtf8Base64({
+          fileName: item.file.name,
+          title: item.title.trim() || item.file.name,
+          category: item.category.trim() || 'Landscapes',
+          tags: item.tagsInput
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean),
+          artist: item.artist.trim(),
+          description: item.description.trim(),
+        });
+
+        const inferContentType = (file: File) => {
+          if (file.type && /^image\/(png|jpeg|webp|avif)$/i.test(file.type)) {
+            return file.type;
+          }
+          const lower = file.name.toLowerCase();
+          if (lower.endsWith('.png')) return 'image/png';
+          if (lower.endsWith('.webp')) return 'image/webp';
+          if (lower.endsWith('.avif')) return 'image/avif';
+          return 'image/jpeg';
+        };
+
+        let res = await fetch('/api/admin/upload', {
           method: 'POST',
           headers: {
-            'Content-Type': 'application/json',
+            'Content-Type': inferContentType(item.file),
+            'X-Upload-Meta': metaHeader,
             Authorization: `Bearer ${adminToken}`,
           },
-          body: JSON.stringify({
-            fileName: item.file.name,
-            base64Data: item.previewDataUrl,
-            title: item.title.trim() || item.file.name,
-            category: item.category.trim() || 'Landscapes',
-            tags: item.tagsInput
-              .split(',')
-              .map((t) => t.trim())
-              .filter(Boolean),
-            artist: item.artist.trim(),
-            description: item.description.trim(),
-          }),
+          body: item.file,
         });
+
+        if (res.status === 413) {
+          const optimized = await compressToUnderLimit(item.previewDataUrl, 3.8 * 1024 * 1024);
+          if (optimized) {
+            res = await fetch('/api/admin/upload', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'image/jpeg',
+                'X-Upload-Meta': metaHeader,
+                Authorization: `Bearer ${adminToken}`,
+              },
+              body: optimized,
+            });
+          }
+        }
 
         const rawText = await res.text();
         let data: {
@@ -698,10 +801,18 @@ export function AdminModal({
         }),
       });
 
-      const data = (await res.json()) as { message?: string; error?: string };
+      const rawText = await res.text();
+      let data: { message?: string; error?: string } = {};
+      if (rawText.trim().startsWith('{')) {
+        try {
+          data = JSON.parse(rawText) as { message?: string; error?: string };
+        } catch {
+          // Non-JSON response
+        }
+      }
       if (!res.ok) {
         if (res.status === 401) onTokenChange(null);
-        setEditErr(data.error || 'Failed to update wallpaper.');
+        setEditErr(data.error || `Failed to update wallpaper (HTTP ${res.status}).`);
         return;
       }
 
@@ -797,10 +908,18 @@ export function AdminModal({
         }
       );
 
-      const data = (await res.json()) as { message?: string; error?: string };
+      const rawText = await res.text();
+      let data: { message?: string; error?: string } = {};
+      if (rawText.trim().startsWith('{')) {
+        try {
+          data = JSON.parse(rawText) as { message?: string; error?: string };
+        } catch {
+          // Non-JSON response
+        }
+      }
       if (!res.ok) {
         if (res.status === 401) onTokenChange(null);
-        setSubmissionErr(data.error || 'Could not approve submission.');
+        setSubmissionErr(data.error || `Could not approve submission (HTTP ${res.status}).`);
         return;
       }
 
