@@ -12,9 +12,7 @@ const DATA_DIR = IS_VERCEL
   ? path.resolve(os.tmpdir(), 'wall7vn-data')
   : SEED_DATA_DIR;
 const SRC_WALLPAPERS_DIR = path.resolve(WORKSPACE_ROOT, 'src', 'wallpapers');
-const RUNTIME_WALLPAPERS_DIR = IS_VERCEL
-  ? path.resolve(DATA_DIR, 'wallpapers')
-  : SRC_WALLPAPERS_DIR;
+const RUNTIME_WALLPAPERS_DIR = SRC_WALLPAPERS_DIR;
 const GITHUB_CONFIG_FILE = path.resolve(DATA_DIR, 'github-config.json');
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
 const DOWNLOADS_FILE = path.resolve(DATA_DIR, 'downloads.json');
