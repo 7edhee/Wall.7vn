@@ -203,18 +203,30 @@ function parseRepoString(
   });
 }
 
+const DEFAULT_GITHUB_CONFIG: GitHubConfig = {
+  owner: '7edhee',
+  repo: 'Wall.7vn',
+  branch: 'main',
+  folder: 'src/wallpapers',
+};
+
 function getGitHubConfig(): GitHubConfig | null {
   try {
     const file = resolveReadableDataFile('github-config.json');
     if (file) {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<GitHubConfig>;
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<GitHubConfig> & {
+        disabled?: boolean;
+      };
+      if (raw.disabled === true) {
+        return null;
+      }
       const valid = validateGitHubConfig(raw);
       if (valid) return valid;
     }
   } catch {
-    return null;
+    return DEFAULT_GITHUB_CONFIG;
   }
-  return null;
+  return DEFAULT_GITHUB_CONFIG;
 }
 
 function saveGitHubConfig(config: GitHubConfig): void {
@@ -223,9 +235,8 @@ function saveGitHubConfig(config: GitHubConfig): void {
 }
 
 function deleteGitHubConfig(): void {
-  if (fs.existsSync(GITHUB_CONFIG_FILE)) {
-    fs.unlinkSync(GITHUB_CONFIG_FILE);
-  }
+  ensureDir(DATA_DIR);
+  fs.writeFileSync(GITHUB_CONFIG_FILE, JSON.stringify({ disabled: true }, null, 2), 'utf8');
 }
 
 function readDownloadsMap(): Record<string, number> {
@@ -1615,6 +1626,19 @@ export function createApiApp(): express.Express {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to reject submission.',
       });
+    }
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const status =
+      typeof (err as { status?: unknown })?.status === 'number'
+        ? (err as { status: number }).status
+        : typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : 500;
+    const message = err instanceof Error ? err.message : 'Internal server error.';
+    if (!res.headersSent) {
+      res.status(status).json({ error: message });
     }
   });
 
