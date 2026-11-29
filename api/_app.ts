@@ -267,8 +267,9 @@ function saveGitHubConfig(config: GitHubConfig): void {
 }
 
 function deleteGitHubConfig(): void {
-  ensureDir(DATA_DIR);
-  fs.writeFileSync(GITHUB_CONFIG_FILE, JSON.stringify({ disabled: true }, null, 2), 'utf8');
+  if (fs.existsSync(GITHUB_CONFIG_FILE)) {
+    fs.unlinkSync(GITHUB_CONFIG_FILE);
+  }
 }
 
 function readDownloadsMap(): Record<string, number> {
