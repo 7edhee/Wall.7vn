@@ -6,9 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
-data/
-data/admin-auth.json
-data/github-config.json
+/data/
+/data/admin-auth.json
+/data/github-config.json
 admin-auth.json
 admin-auth.js
 password.json
@@ -17,7 +17,7 @@ password.js
 *.password.js
 
 # Uploaded wallpapers (keep folder structure and README)
-wallpapers/
+/wallpapers/
 src/wallpapers/**/*
 !src/wallpapers/*/
 !src/wallpapers/README.md
