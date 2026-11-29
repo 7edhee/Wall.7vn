@@ -17,10 +17,15 @@ import { WallpaperLightbox } from './components/WallpaperLightbox';
 import { Wallpaper, WallpaperOrientation } from './types/wallpaper';
 import { getAllUniqueTags } from './utils/wallpaperSource';
 
-type SortOption = 'title' | 'resolution' | 'popular';
+type SortOption =
+  | 'recent'
+  | 'trending'
+  | 'most-downloaded'
+  | 'least-downloaded'
+  | 'resolution'
+  | 'title';
 
 const SAVED_STORAGE_KEY = 'wall7vn_saved_wallpapers_v1';
-const DOWNLOADS_STORAGE_KEY = 'wall7vn_download_counts_v1';
 const THEME_STORAGE_KEY = 'wall7vn_theme_v1';
 
 interface WallpapersApiResponse {
@@ -54,7 +59,7 @@ export default function App() {
     useState<WallpaperOrientation>('all');
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [showSavedOnly, setShowSavedOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<SortOption>('title');
+  const [sortBy, setSortBy] = useState<SortOption>('recent');
   const [activeWallpaperId, setActiveWallpaperId] = useState<string | null>(null);
   const [showAllTags, setShowAllTags] = useState(false);
 
@@ -73,15 +78,8 @@ export default function App() {
     }
   });
 
-  const [downloadCounts, setDownloadCounts] = useState<Record<string, number>>(() => {
-    if (typeof window === 'undefined') return {};
-    try {
-      const raw = localStorage.getItem(DOWNLOADS_STORAGE_KEY);
-      return raw ? (JSON.parse(raw) as Record<string, number>) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [downloadCounts, setDownloadCounts] = useState<Record<string, number>>({});
+  const [trendingScores, setTrendingScores] = useState<Record<string, number>>({});
 
   useEffect(() => {
     const syncRoute = () => setIsAdminOpen(isAdminRouteActive());
@@ -102,16 +100,21 @@ export default function App() {
     localStorage.setItem(SAVED_STORAGE_KEY, JSON.stringify(savedIds));
   }, [savedIds]);
 
-  useEffect(() => {
-    localStorage.setItem(DOWNLOADS_STORAGE_KEY, JSON.stringify(downloadCounts));
-  }, [downloadCounts]);
-
   const loadWallpapers = useCallback(async () => {
     setIsLoading(true);
     try {
       const res = await fetch('/api/wallpapers');
       const data = (await res.json()) as WallpapersApiResponse;
-      setRawWallpapers(Array.isArray(data.wallpapers) ? data.wallpapers : []);
+      const list = Array.isArray(data.wallpapers) ? data.wallpapers : [];
+      setRawWallpapers(list);
+      const countsFromServer: Record<string, number> = {};
+      const scoresFromServer: Record<string, number> = {};
+      for (const item of list) {
+        countsFromServer[item.id] = item.downloadCount ?? 0;
+        scoresFromServer[item.id] = item.trendingScore ?? 0;
+      }
+      setDownloadCounts(countsFromServer);
+      setTrendingScores(scoresFromServer);
     } catch {
       setRawWallpapers([]);
     } finally {
@@ -138,8 +141,16 @@ export default function App() {
 
   const allWallpapers = useMemo<Wallpaper[]>(() => {
     return rawWallpapers.map((item) => {
+      const liveCount = downloadCounts[item.id] ?? item.downloadCount ?? 0;
+      const liveScore = trendingScores[item.id] ?? item.trendingScore ?? 0;
       const dims = dimensionsMap[item.id];
-      if (!dims) return item;
+      if (!dims) {
+        return {
+          ...item,
+          downloadCount: liveCount,
+          trendingScore: liveScore,
+        };
+      }
       const ratio = dims.width / dims.height;
       const isUltrawide = ratio >= 2.05;
       return {
@@ -149,9 +160,11 @@ export default function App() {
         nativeResolution: `${dims.width} × ${dims.height}`,
         orientation: isUltrawide ? 'ultrawide' : 'widescreen',
         aspectRatio: isUltrawide ? '21:9' : '16:9',
+        downloadCount: liveCount,
+        trendingScore: liveScore,
       };
     });
-  }, [rawWallpapers, dimensionsMap]);
+  }, [rawWallpapers, dimensionsMap, downloadCounts, trendingScores]);
 
   const categories = useMemo(() => {
     const unique = Array.from(new Set(allWallpapers.map((w) => w.category))).sort((a, b) =>
@@ -163,9 +176,24 @@ export default function App() {
   const allTags = useMemo(() => getAllUniqueTags(allWallpapers), [allWallpapers]);
   const visibleTags = showAllTags ? allTags : allTags.slice(0, 12);
 
-  const featuredWallpaper = allWallpapers[0] ?? null;
+  const featuredWallpaper = useMemo(() => {
+    if (allWallpapers.length === 0) return null;
+    return (
+      [...allWallpapers].sort((a, b) => {
+        const trendDiff = (b.trendingScore ?? 0) - (a.trendingScore ?? 0);
+        if (trendDiff !== 0) return trendDiff;
+        return (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0);
+      })[0] ?? null
+    );
+  }, [allWallpapers]);
 
-  const getDownloadCount = (wallpaper: Wallpaper) => downloadCounts[wallpaper.id] ?? 0;
+  const getDownloadCount = (wallpaper: Wallpaper) =>
+    downloadCounts[wallpaper.id] ?? wallpaper.downloadCount ?? 0;
+
+  const totalDownloads = useMemo(
+    () => allWallpapers.reduce((sum, item) => sum + (downloadCounts[item.id] ?? item.downloadCount ?? 0), 0),
+    [allWallpapers, downloadCounts]
+  );
 
   const handleToggleSave = (id: string) => {
     setSavedIds((prev) =>
@@ -178,6 +206,33 @@ export default function App() {
       ...prev,
       [id]: (prev[id] ?? 0) + 1,
     }));
+    setTrendingScores((prev) => ({
+      ...prev,
+      [id]: (prev[id] ?? 0) + 5.15,
+    }));
+    void fetch('/api/wallpapers/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { id?: string; downloadCount?: number; trendingScore?: number } | null) => {
+        if (data?.id && typeof data.downloadCount === 'number') {
+          setDownloadCounts((prev) => ({
+            ...prev,
+            [data.id as string]: data.downloadCount as number,
+          }));
+        }
+        if (data?.id && typeof data.trendingScore === 'number') {
+          setTrendingScores((prev) => ({
+            ...prev,
+            [data.id as string]: data.trendingScore as number,
+          }));
+        }
+      })
+      .catch(() => {
+        // Keep optimistic count if network fails
+      });
   };
 
   const handleResetFilters = () => {
@@ -223,11 +278,29 @@ export default function App() {
     });
 
     return [...list].sort((a, b) => {
-      if (sortBy === 'popular') {
-        return (downloadCounts[b.id] ?? 0) - (downloadCounts[a.id] ?? 0);
+      if (sortBy === 'recent') {
+        const diff = (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0);
+        return diff !== 0 ? diff : a.title.localeCompare(b.title);
+      }
+      if (sortBy === 'trending') {
+        const scoreDiff =
+          (trendingScores[b.id] ?? b.trendingScore ?? 0) -
+          (trendingScores[a.id] ?? a.trendingScore ?? 0);
+        if (scoreDiff !== 0) return scoreDiff;
+        const countDiff = (b.downloadCount ?? 0) - (a.downloadCount ?? 0);
+        return countDiff !== 0 ? countDiff : (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0);
+      }
+      if (sortBy === 'most-downloaded') {
+        const countDiff = (b.downloadCount ?? 0) - (a.downloadCount ?? 0);
+        return countDiff !== 0 ? countDiff : (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0);
+      }
+      if (sortBy === 'least-downloaded') {
+        const countDiff = (a.downloadCount ?? 0) - (b.downloadCount ?? 0);
+        return countDiff !== 0 ? countDiff : (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0);
       }
       if (sortBy === 'resolution') {
-        return (b.width ?? 0) - (a.width ?? 0);
+        const resDiff = (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0);
+        return resDiff !== 0 ? resDiff : a.title.localeCompare(b.title);
       }
       return a.title.localeCompare(b.title);
     });
@@ -240,7 +313,7 @@ export default function App() {
     showSavedOnly,
     savedIds,
     sortBy,
-    downloadCounts,
+    trendingScores,
   ]);
 
   const activeWallpaper = useMemo(
@@ -499,10 +572,10 @@ export default function App() {
             </div>
             <div>
               <p className="font-mono tabular-nums text-xl font-semibold text-zinc-950 dark:text-white">
-                Original + 4K
+                {totalDownloads.toLocaleString()} Downloads
               </p>
               <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Direct download or PC monitor scaling
+                Total PC editions downloaded
               </p>
             </div>
           </div>
@@ -521,7 +594,7 @@ export default function App() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by title, category, or #tag..."
+                placeholder="Search by title, category, or tag..."
                 aria-label="Search wallpapers"
                 className="w-full min-h-[44px] pl-10 pr-10 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
               />
@@ -573,9 +646,12 @@ export default function App() {
                   onChange={(e) => setSortBy(e.target.value as SortOption)}
                   className="min-h-[42px] px-3 py-2 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-800 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
                 >
-                  <option value="title">Title A–Z</option>
+                  <option value="recent">Recent</option>
+                  <option value="trending">Trending</option>
+                  <option value="most-downloaded">Most Downloaded</option>
+                  <option value="least-downloaded">Least Downloaded</option>
                   <option value="resolution">Highest Resolution</option>
-                  <option value="popular">Most Downloaded</option>
+                  <option value="title">Title A–Z</option>
                 </select>
               </div>
 
@@ -598,6 +674,41 @@ export default function App() {
                 {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
                 <span>{isDark ? 'Light Surface' : 'Dark Surface'}</span>
               </button>
+            </div>
+          </div>
+
+          {/* Quick Feed Modes: Recent, Trending, Most & Least Downloaded */}
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 mr-1 whitespace-nowrap">
+              Order:
+            </span>
+            <div
+              role="group"
+              aria-label="Quick wallpaper ordering"
+              className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800"
+            >
+              {(
+                [
+                  { id: 'recent', label: 'Recent' },
+                  { id: 'trending', label: 'Trending' },
+                  { id: 'most-downloaded', label: 'Most Downloaded' },
+                  { id: 'least-downloaded', label: 'Least Downloaded' },
+                ] as { id: SortOption; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSortBy(opt.id)}
+                  aria-pressed={sortBy === opt.id}
+                  className={`min-h-[34px] px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    sortBy === opt.id
+                      ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-sm'
+                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -671,7 +782,7 @@ export default function App() {
                         : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-600'
                     }`}
                   >
-                    #{tag}
+                    {tag}
                   </button>
                 );
               })}
@@ -704,7 +815,7 @@ export default function App() {
             <p className="font-mono tabular-nums">
               Showing {filteredWallpapers.length} of {allWallpapers.length} wallpapers
               {selectedCategory !== 'All' ? ` · ${selectedCategory}` : ''}
-              {selectedTag ? ` · #${selectedTag}` : ''}
+              {selectedTag ? ` · ${selectedTag}` : ''}
               {showSavedOnly ? ' · Saved' : ''}
             </p>
           </div>
@@ -758,34 +869,98 @@ export default function App() {
             </div>
           )}
         </section>
+
+        {/* Bottom Community Contribution Callout -> Separate /submit.html page */}
+        <section className="max-w-7xl mx-auto px-6 pt-6 pb-2">
+          <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/50 p-6 md:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+            <div>
+              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                Community Contribution
+              </p>
+              <h2 className="mt-1 font-serif text-xl md:text-2xl font-medium tracking-tight text-zinc-950 dark:text-white">
+                Share a PC wallpaper with the archive
+              </h2>
+              <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400 max-w-xl">
+                Upload high-resolution PNG or JPEG desktop wallpapers for review on our dedicated submission page.
+              </p>
+            </div>
+            <a
+              href="/submit.html"
+              className="min-h-[44px] px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+            >
+              <span>Submit Wallpaper</span>
+              <ArrowUpRight className="w-4 h-4" />
+            </a>
+          </div>
+        </section>
       </main>
 
-      {/* Quiet Editorial Footer */}
+      {/* Quiet Compact Bottom Layer */}
       <footer className="border-t border-zinc-200 dark:border-zinc-800 mt-12">
-        <div className="max-w-7xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-zinc-500 dark:text-zinc-400">
-          <div className="flex items-center gap-3">
-            <span className="font-semibold text-zinc-900 dark:text-zinc-100">Wall.7vn</span>
-            <span aria-hidden="true">·</span>
-            <span>Curated PC Wallpaper Archive</span>
+        <div className="max-w-7xl mx-auto px-6 py-5 space-y-3 text-[11px] text-zinc-500 dark:text-zinc-400">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="font-semibold text-zinc-900 dark:text-zinc-100">Wall.7vn</span>
+              <span aria-hidden="true">·</span>
+              <span>Curated PC Wallpaper Archive</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3.5">
+              {categories
+                .filter((c) => c !== 'All')
+                .map((category) => (
+                  <button
+                    key={category}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategory(category);
+                      setShowSavedOnly(false);
+                      scrollToArchive();
+                    }}
+                    className="hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors cursor-pointer"
+                  >
+                    {category}
+                  </button>
+                ))}
+              <a
+                href="/submit.html"
+                className="font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+              >
+                Submit Wallpaper
+              </a>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4">
-            {categories
-              .filter((c) => c !== 'All')
-              .map((category) => (
-                <button
-                  key={category}
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategory(category);
-                    setShowSavedOnly(false);
-                    scrollToArchive();
-                  }}
-                  className="hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors cursor-pointer"
-                >
-                  {category}
-                </button>
-              ))}
+          <div className="pt-3 border-t border-zinc-200/70 dark:border-zinc-800/70 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3.5">
+              <a
+                href="/faq.html"
+                className="hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors whitespace-nowrap"
+              >
+                FAQ
+              </a>
+              <span aria-hidden="true">·</span>
+              <a
+                href="/privacy.html"
+                className="hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors whitespace-nowrap"
+              >
+                Privacy Policy
+              </a>
+              <span aria-hidden="true">·</span>
+              <a
+                href="/contact.html"
+                className="hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors whitespace-nowrap"
+              >
+                Contact
+              </a>
+            </div>
+
+            <a
+              href="mailto:adheeexe@gmail.com"
+              className="font-mono hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+            >
+              adheeexe@gmail.com
+            </a>
           </div>
         </div>
       </footer>

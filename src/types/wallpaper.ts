@@ -20,6 +20,22 @@ export interface GitHubSourceConfig {
 export interface AdminStatus {
   isClaimed: boolean;
   githubConfig: GitHubSourceConfig | null;
+  pendingCount?: number;
+}
+
+export interface PendingSubmission {
+  id: string;
+  title: string;
+  category: string;
+  tags: string[];
+  artist?: string;
+  description?: string;
+  fileName: string;
+  ext: 'png' | 'jpg';
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  submittedAt: number;
 }
 
 export interface Wallpaper {
@@ -42,4 +58,7 @@ export interface Wallpaper {
   repoPath?: string;
   sourceType: 'github' | 'local-repo';
   description?: string;
+  downloadCount?: number;
+  uploadedAt?: number;
+  trendingScore?: number;
 }

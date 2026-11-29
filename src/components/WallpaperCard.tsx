@@ -143,12 +143,10 @@ export function WallpaperCard({
             <span>{wallpaper.category}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">{wallpaper.nativeResolution}</span>
-            {downloadCount > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">{downloadCount.toLocaleString()} downloads</span>
-              </>
-            )}
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">
+              {downloadCount.toLocaleString()} {downloadCount === 1 ? 'download' : 'downloads'}
+            </span>
           </div>
 
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
@@ -170,7 +168,7 @@ export function WallpaperCard({
                         : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
                     }`}
                   >
-                    #{tag}
+                    {tag}
                   </button>
                 </span>
               );

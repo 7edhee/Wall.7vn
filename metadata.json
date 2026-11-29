@@ -1,6 +1,8 @@
 {
-  "name": "Kroma — Curated Wallpaper Archive",
+  "name": "wall.7vn",
   "description": "High-resolution desktop and mobile wallpaper archive organized by category, orientation, and descriptive tags with instant multi-resolution export.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

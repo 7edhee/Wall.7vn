@@ -28,6 +28,17 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rollupOptions: {
+        input: {
+          main: path.resolve(__dirname, 'index.html'),
+          submit: path.resolve(__dirname, 'submit.html'),
+          faq: path.resolve(__dirname, 'faq.html'),
+          privacy: path.resolve(__dirname, 'privacy.html'),
+          contact: path.resolve(__dirname, 'contact.html'),
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

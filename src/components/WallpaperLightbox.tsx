@@ -267,13 +267,27 @@ export function WallpaperLightbox({
                 </dd>
               </div>
               <div>
-                <dt className="text-zinc-500 dark:text-zinc-400">
-                  {sizeLabel ? 'File Size' : 'Downloads'}
-                </dt>
+                <dt className="text-zinc-500 dark:text-zinc-400">Downloads</dt>
                 <dd className="mt-1 font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100">
-                  {sizeLabel || downloadCount.toLocaleString()}
+                  {downloadCount.toLocaleString()}
                 </dd>
               </div>
+              {sizeLabel && (
+                <div>
+                  <dt className="text-zinc-500 dark:text-zinc-400">File Size</dt>
+                  <dd className="mt-1 font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100">
+                    {sizeLabel}
+                  </dd>
+                </div>
+              )}
+              {wallpaper.artist && wallpaper.artist !== 'Wall.7vn' && (
+                <div>
+                  <dt className="text-zinc-500 dark:text-zinc-400">Artist</dt>
+                  <dd className="mt-1 font-medium text-zinc-900 dark:text-zinc-100">
+                    {wallpaper.artist}
+                  </dd>
+                </div>
+              )}
             </dl>
 
             {/* Interactive Tags */}
@@ -290,7 +304,7 @@ export function WallpaperLightbox({
                     }}
                     className="min-h-[34px] px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 text-xs text-zinc-700 dark:text-zinc-300 hover:border-blue-600 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    #{tag}
+                    {tag}
                   </button>
                 ))}
               </div>

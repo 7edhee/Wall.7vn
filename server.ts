@@ -9,11 +9,17 @@ const DATA_DIR = path.resolve(WORKSPACE_ROOT, 'data');
 const SRC_WALLPAPERS_DIR = path.resolve(WORKSPACE_ROOT, 'src', 'wallpapers');
 const GITHUB_CONFIG_FILE = path.resolve(DATA_DIR, 'github-config.json');
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
+const DOWNLOADS_FILE = path.resolve(DATA_DIR, 'downloads.json');
+const DOWNLOAD_ACTIVITY_FILE = path.resolve(DATA_DIR, 'download-activity.json');
+const PENDING_SUBMISSIONS_DIR = path.resolve(DATA_DIR, 'pending-submissions');
+const PENDING_SUBMISSIONS_FILE = path.resolve(DATA_DIR, 'pending-submissions.json');
 
 const SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+const knownWallpaperIds = new Set<string>();
 
 const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|avif)$/i;
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
+const MAX_PENDING_SUBMISSIONS = 50;
 
 interface GitHubConfig {
   owner: string;
@@ -43,6 +49,7 @@ interface ManifestEntry {
   category?: string;
   tags?: string[];
   description?: string;
+  uploadedAt?: number;
 }
 
 interface ServerWallpaper {
@@ -63,6 +70,26 @@ interface ServerWallpaper {
   repoPath?: string;
   sourceType: 'github' | 'local-repo';
   description?: string;
+  downloadCount?: number;
+  uploadedAt?: number;
+  trendingScore?: number;
+}
+
+interface PendingSubmissionRecord {
+  id: string;
+  title: string;
+  category: string;
+  tags: string[];
+  artist?: string;
+  description?: string;
+  fileName: string;
+  storedFileName: string;
+  ext: 'png' | 'jpg';
+  mime: 'image/png' | 'image/jpeg';
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  submittedAt: number;
 }
 
 function ensureDir(dirPath: string): void {
@@ -183,6 +210,145 @@ function deleteGitHubConfig(): void {
   if (fs.existsSync(GITHUB_CONFIG_FILE)) {
     fs.unlinkSync(GITHUB_CONFIG_FILE);
   }
+}
+
+function readDownloadsMap(): Record<string, number> {
+  try {
+    if (!fs.existsSync(DOWNLOADS_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(DOWNLOADS_FILE, 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        out[k] = Math.floor(v);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeDownloadsMap(map: Record<string, number>): void {
+  ensureDir(DATA_DIR);
+  fs.writeFileSync(DOWNLOADS_FILE, JSON.stringify(map, null, 2), 'utf8');
+}
+
+const TRENDING_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function readDownloadActivityMap(): Record<string, number[]> {
+  try {
+    if (!fs.existsSync(DOWNLOAD_ACTIVITY_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(DOWNLOAD_ACTIVITY_FILE, 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const cutoff = Date.now() - TRENDING_WINDOW_MS;
+    const out: Record<string, number[]> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        const valid = v
+          .filter((ts): ts is number => typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff)
+          .slice(-500);
+        if (valid.length > 0) out[k] = valid;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeDownloadActivityMap(map: Record<string, number[]>): void {
+  ensureDir(DATA_DIR);
+  fs.writeFileSync(DOWNLOAD_ACTIVITY_FILE, JSON.stringify(map), 'utf8');
+}
+
+function computeTrendingScore(
+  id: string,
+  totalDownloads: number,
+  uploadedAt: number,
+  activityMap: Record<string, number[]>
+): number {
+  const now = Date.now();
+  const events = activityMap[id] ?? [];
+  let recentScore = 0;
+  for (const ts of events) {
+    const age = now - ts;
+    if (age <= DAY_MS) {
+      recentScore += 5;
+    } else if (age <= 7 * DAY_MS) {
+      recentScore += 2.5;
+    } else if (age <= TRENDING_WINDOW_MS) {
+      recentScore += 1;
+    }
+  }
+  const ageDays = Math.max(0, (now - uploadedAt) / DAY_MS);
+  const freshnessBoost = ageDays <= 7 ? (7 - ageDays) * 0.25 : 0;
+  return Number((recentScore + totalDownloads * 0.15 + freshnessBoost).toFixed(2));
+}
+
+function incrementDownloadCount(id: string): { downloadCount: number; trendingScore: number } {
+  const map = readDownloadsMap();
+  const next = (map[id] ?? 0) + 1;
+  map[id] = next;
+  writeDownloadsMap(map);
+
+  const activity = readDownloadActivityMap();
+  const now = Date.now();
+  const cutoff = now - TRENDING_WINDOW_MS;
+  const list = (activity[id] ?? []).filter((ts) => ts >= cutoff);
+  list.push(now);
+  activity[id] = list.slice(-500);
+  writeDownloadActivityMap(activity);
+
+  return {
+    downloadCount: next,
+    trendingScore: computeTrendingScore(id, next, now, activity),
+  };
+}
+
+function migrateDownloadCount(oldId: string, newId: string): void {
+  if (oldId === newId) return;
+  const map = readDownloadsMap();
+  if (typeof map[oldId] === 'number') {
+    map[newId] = (map[newId] ?? 0) + map[oldId];
+    delete map[oldId];
+    writeDownloadsMap(map);
+  }
+  const activity = readDownloadActivityMap();
+  if (Array.isArray(activity[oldId])) {
+    activity[newId] = [...(activity[newId] ?? []), ...activity[oldId]].sort((a, b) => a - b).slice(-500);
+    delete activity[oldId];
+    writeDownloadActivityMap(activity);
+  }
+}
+
+function removeDownloadCount(id: string): void {
+  const map = readDownloadsMap();
+  if (id in map) {
+    delete map[id];
+    writeDownloadsMap(map);
+  }
+  const activity = readDownloadActivityMap();
+  if (id in activity) {
+    delete activity[id];
+    writeDownloadActivityMap(activity);
+  }
+}
+
+function readPendingSubmissions(): PendingSubmissionRecord[] {
+  try {
+    if (!fs.existsSync(PENDING_SUBMISSIONS_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(PENDING_SUBMISSIONS_FILE, 'utf8')) as unknown;
+    return Array.isArray(parsed) ? (parsed as PendingSubmissionRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingSubmissions(records: PendingSubmissionRecord[]): void {
+  ensureDir(DATA_DIR);
+  fs.writeFileSync(PENDING_SUBMISSIONS_FILE, JSON.stringify(records, null, 2), 'utf8');
 }
 
 function getAdminAuthRecord(): AdminAuthRecord | null {
@@ -324,7 +490,25 @@ function readLocalManifest(dirPath: string): Record<string, ManifestEntry> {
   }
 }
 
-function scanLocalDirectory(baseDir: string, urlPrefix: string): ServerWallpaper[] {
+function writeLocalManifest(dirPath: string, manifest: Record<string, ManifestEntry>): void {
+  const manifestPath = path.resolve(dirPath, 'manifest.json');
+  const keys = Object.keys(manifest);
+  if (keys.length === 0) {
+    if (fs.existsSync(manifestPath)) {
+      fs.unlinkSync(manifestPath);
+    }
+    return;
+  }
+  ensureDir(dirPath);
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+}
+
+function scanLocalDirectory(
+  baseDir: string,
+  urlPrefix: string,
+  downloadsMap: Record<string, number>,
+  activityMap: Record<string, number[]>
+): ServerWallpaper[] {
   if (!fs.existsSync(baseDir)) return [];
   const results: ServerWallpaper[] = [];
   const rootManifest = readLocalManifest(baseDir);
@@ -334,10 +518,18 @@ function scanLocalDirectory(baseDir: string, urlPrefix: string): ServerWallpaper
     if (entry.isFile() && IMAGE_EXT_REGEX.test(entry.name)) {
       const fullPath = path.resolve(baseDir, entry.name);
       const stat = fs.statSync(fullPath);
-      const meta = parseFileMetadata(entry.name, undefined, rootManifest[entry.name]);
+      const manifestEntry = rootManifest[entry.name];
+      const meta = parseFileMetadata(entry.name, undefined, manifestEntry);
       const encodedName = encodeURIComponent(entry.name);
+      const id = `local:${entry.name}`;
+      const downloadCount = downloadsMap[id] ?? 0;
+      const uploadedAt =
+        typeof manifestEntry?.uploadedAt === 'number'
+          ? manifestEntry.uploadedAt
+          : Math.round(stat.mtimeMs);
+      knownWallpaperIds.add(id);
       results.push({
-        id: `local:${entry.name}`,
+        id,
         slug: slugify(meta.title) || slugify(entry.name),
         title: meta.title,
         artist: meta.artist,
@@ -353,6 +545,9 @@ function scanLocalDirectory(baseDir: string, urlPrefix: string): ServerWallpaper
         repoPath: entry.name,
         sourceType: 'local-repo',
         description: meta.description,
+        downloadCount,
+        uploadedAt,
+        trendingScore: computeTrendingScore(id, downloadCount, uploadedAt, activityMap),
       });
     } else if (entry.isDirectory()) {
       const subDir = path.resolve(baseDir, entry.name);
@@ -366,8 +561,15 @@ function scanLocalDirectory(baseDir: string, urlPrefix: string): ServerWallpaper
           const manifestEntry = rootManifest[rel] ?? subManifest[sub.name];
           const meta = parseFileMetadata(sub.name, entry.name, manifestEntry);
           const encodedRel = `${encodeURIComponent(entry.name)}/${encodeURIComponent(sub.name)}`;
+          const id = `local:${rel}`;
+          const downloadCount = downloadsMap[id] ?? 0;
+          const uploadedAt =
+            typeof manifestEntry?.uploadedAt === 'number'
+              ? manifestEntry.uploadedAt
+              : Math.round(stat.mtimeMs);
+          knownWallpaperIds.add(id);
           results.push({
-            id: `local:${rel}`,
+            id,
             slug: slugify(meta.title) || slugify(sub.name),
             title: meta.title,
             artist: meta.artist,
@@ -383,6 +585,9 @@ function scanLocalDirectory(baseDir: string, urlPrefix: string): ServerWallpaper
             repoPath: rel,
             sourceType: 'local-repo',
             description: meta.description,
+            downloadCount,
+            uploadedAt,
+            trendingScore: computeTrendingScore(id, downloadCount, uploadedAt, activityMap),
           });
         }
       }
@@ -577,9 +782,16 @@ async function startServer(): Promise<void> {
 
   // Public: Fetch all wallpapers from src/wallpapers/ + optional public GitHub folder
   app.get('/api/wallpapers', async (_req: Request, res: Response) => {
+    const downloadsMap = readDownloadsMap();
+    const activityMap = readDownloadActivityMap();
     try {
       const config = getGitHubConfig();
-      const localItems = scanLocalDirectory(SRC_WALLPAPERS_DIR, '/repo-wallpapers');
+      const localItems = scanLocalDirectory(
+        SRC_WALLPAPERS_DIR,
+        '/repo-wallpapers',
+        downloadsMap,
+        activityMap
+      );
       const githubItems = config ? await fetchGitHubWallpapers(config) : [];
 
       const seenRel = new Set<string>();
@@ -598,7 +810,15 @@ async function startServer(): Promise<void> {
             ? item.repoPath.slice(prefix.length)
             : item.repoPath || item.fileName;
         if (!seenRel.has(relKey)) {
-          merged.push(item);
+          knownWallpaperIds.add(item.id);
+          const downloadCount = downloadsMap[item.id] ?? 0;
+          const uploadedAt = 0;
+          merged.push({
+            ...item,
+            downloadCount,
+            uploadedAt,
+            trendingScore: computeTrendingScore(item.id, downloadCount, uploadedAt, activityMap),
+          });
         }
       }
 
@@ -606,9 +826,43 @@ async function startServer(): Promise<void> {
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to load wallpapers.',
-        wallpapers: scanLocalDirectory(SRC_WALLPAPERS_DIR, '/repo-wallpapers'),
+        wallpapers: scanLocalDirectory(
+          SRC_WALLPAPERS_DIR,
+          '/repo-wallpapers',
+          downloadsMap,
+          activityMap
+        ),
       });
     }
+  });
+
+  // Public: Record a wallpaper download and return updated persistent count
+  app.post('/api/wallpapers/download', (req: Request, res: Response) => {
+    const rawId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    if (!rawId || rawId.length > 300) {
+      res.status(400).json({ error: 'Invalid wallpaper identifier.' });
+      return;
+    }
+
+    let isKnown = knownWallpaperIds.has(rawId);
+    if (!isKnown && rawId.startsWith('local:')) {
+      const rel = rawId.slice('local:'.length);
+      if (rel && !rel.includes('..') && IMAGE_EXT_REGEX.test(rel)) {
+        const resolved = safeResolveInside(SRC_WALLPAPERS_DIR, rel);
+        if (resolved && fs.existsSync(resolved)) {
+          knownWallpaperIds.add(rawId);
+          isKnown = true;
+        }
+      }
+    }
+
+    if (!isKnown) {
+      res.status(404).json({ error: 'Wallpaper not found.' });
+      return;
+    }
+
+    const { downloadCount, trendingScore } = incrementDownloadCount(rawId);
+    res.json({ id: rawId, downloadCount, trendingScore });
   });
 
   // Public proxy for images from the configured public GitHub folder
@@ -670,11 +924,119 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Public: Submit a PC wallpaper (PNG or JPEG only) into the staging review queue
+  app.post('/api/submissions', (req: Request, res: Response) => {
+    try {
+      const existingQueue = readPendingSubmissions();
+      if (existingQueue.length >= MAX_PENDING_SUBMISSIONS) {
+        res.status(503).json({
+          error: 'The submission queue is temporarily full. Please try again later.',
+        });
+        return;
+      }
+
+      const rawData = typeof req.body?.base64Data === 'string' ? req.body.base64Data : '';
+      const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const rawCategory =
+        typeof req.body?.category === 'string' ? req.body.category.trim() : 'Landscapes';
+      const rawArtist =
+        typeof req.body?.artist === 'string' ? req.body.artist.trim().slice(0, 80) : '';
+      const rawDescription =
+        typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 400) : '';
+      const rawFileName =
+        typeof req.body?.fileName === 'string' ? req.body.fileName.trim().slice(0, 140) : '';
+      const rawTags: string[] = Array.isArray(req.body?.tags)
+        ? (req.body.tags as unknown[]).map((t) => String(t))
+        : typeof req.body?.tags === 'string'
+          ? (req.body.tags as string).split(/[,]+/)
+          : [];
+
+      const rawWidth = typeof req.body?.width === 'number' && Number.isFinite(req.body.width)
+        ? Math.max(0, Math.round(req.body.width))
+        : undefined;
+      const rawHeight = typeof req.body?.height === 'number' && Number.isFinite(req.body.height)
+        ? Math.max(0, Math.round(req.body.height))
+        : undefined;
+
+      if (!rawData) {
+        res.status(400).json({ error: 'Please select a PNG or JPEG wallpaper file.' });
+        return;
+      }
+
+      const cleanBase64 = rawData.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+      const buffer = Buffer.from(cleanBase64, 'base64');
+
+      if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+        res.status(400).json({ error: 'Image must be between 1 byte and 15 MB.' });
+        return;
+      }
+
+      const detected = detectImageTypeFromBuffer(buffer);
+      if (!detected.valid || (detected.ext !== 'png' && detected.ext !== 'jpg')) {
+        res.status(400).json({
+          error: 'Only PNG and JPEG (.jpg / .jpeg) wallpaper files are accepted.',
+        });
+        return;
+      }
+
+      const id = crypto.randomBytes(12).toString('hex');
+      const storedFileName = `${id}.${detected.ext}`;
+      ensureDir(PENDING_SUBMISSIONS_DIR);
+      const destFile = safeResolveInside(PENDING_SUBMISSIONS_DIR, storedFileName);
+      if (!destFile) {
+        res.status(400).json({ error: 'Invalid submission file.' });
+        return;
+      }
+
+      fs.writeFileSync(destFile, buffer);
+
+      const safeCategory = sanitizeSegment(toTitleCase(rawCategory), 'Landscapes');
+      const displayCategory = toTitleCase(rawCategory) || safeCategory;
+      const cleanTags = Array.from(
+        new Set(rawTags.map((t) => slugify(t)).filter(Boolean))
+      ).slice(0, 12);
+      const cleanTitle =
+        rawTitle.slice(0, 120) ||
+        toTitleCase(rawFileName.replace(/\.[^.]+$/, '')) ||
+        'Untitled Wallpaper';
+
+      const record: PendingSubmissionRecord = {
+        id,
+        title: cleanTitle,
+        category: displayCategory,
+        tags: cleanTags.length > 0 ? cleanTags : [slugify(displayCategory) || 'desktop'],
+        ...(rawArtist ? { artist: rawArtist } : {}),
+        ...(rawDescription ? { description: rawDescription } : {}),
+        fileName: rawFileName || storedFileName,
+        storedFileName,
+        ext: detected.ext,
+        mime: detected.mime as 'image/png' | 'image/jpeg',
+        sizeBytes: buffer.length,
+        ...(rawWidth ? { width: rawWidth } : {}),
+        ...(rawHeight ? { height: rawHeight } : {}),
+        submittedAt: Date.now(),
+      };
+
+      existingQueue.unshift(record);
+      writePendingSubmissions(existingQueue);
+
+      res.status(201).json({
+        id,
+        message: 'Submitted for review. Your wallpaper will appear in the gallery once approved.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Submission failed.',
+      });
+    }
+  });
+
   // Admin status & password auth endpoints (zero env vars required)
   app.get('/api/admin/status', (_req: Request, res: Response) => {
     res.json({
       isClaimed: Boolean(getAdminAuthRecord()),
       githubConfig: getGitHubConfig(),
+      pendingCount: readPendingSubmissions().length,
     });
   });
 
@@ -734,8 +1096,11 @@ async function startServer(): Promise<void> {
   app.post('/api/admin/upload', requireAdmin, (req: Request, res: Response) => {
     try {
       const rawData = typeof req.body?.base64Data === 'string' ? req.body.base64Data : '';
-      const rawTitle = typeof req.body?.title === 'string' ? req.body.title : '';
-      const rawCategory = typeof req.body?.category === 'string' ? req.body.category : 'Landscapes';
+      const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const rawCategory = typeof req.body?.category === 'string' ? req.body.category.trim() : 'Landscapes';
+      const rawArtist = typeof req.body?.artist === 'string' ? req.body.artist.trim().slice(0, 80) : '';
+      const rawDescription =
+        typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 400) : '';
       const rawTags: string[] = Array.isArray(req.body?.tags)
         ? (req.body.tags as unknown[]).map((t) => String(t))
         : typeof req.body?.tags === 'string'
@@ -762,13 +1127,13 @@ async function startServer(): Promise<void> {
       }
 
       const safeCategory = sanitizeSegment(toTitleCase(rawCategory), 'Landscapes');
+      const displayCategory = toTitleCase(rawCategory) || safeCategory;
       const safeSlug = slugify(rawTitle) || `wallpaper-${Date.now()}`;
-      const cleanTags = rawTags
-        .map((t) => slugify(t))
-        .filter(Boolean)
-        .slice(0, 10);
+      const cleanTags = Array.from(
+        new Set(rawTags.map((t) => slugify(t)).filter(Boolean))
+      ).slice(0, 12);
 
-      const fileName =
+      let fileName =
         cleanTags.length > 0
           ? `${safeSlug}__${cleanTags.join('-')}.${detected.ext}`
           : `${safeSlug}.${detected.ext}`;
@@ -779,20 +1144,178 @@ async function startServer(): Promise<void> {
         return;
       }
       ensureDir(categoryDir);
-      const destFile = safeResolveInside(categoryDir, fileName);
+
+      let destFile = safeResolveInside(categoryDir, fileName);
       if (!destFile) {
         res.status(400).json({ error: 'Invalid filename.' });
         return;
       }
+
+      // Avoid overwriting an existing wallpaper when batch-uploading items with matching names
+      if (fs.existsSync(destFile)) {
+        const suffix = crypto.randomBytes(2).toString('hex');
+        fileName =
+          cleanTags.length > 0
+            ? `${safeSlug}-${suffix}__${cleanTags.join('-')}.${detected.ext}`
+            : `${safeSlug}-${suffix}.${detected.ext}`;
+        destFile = safeResolveInside(categoryDir, fileName);
+        if (!destFile) {
+          res.status(400).json({ error: 'Invalid filename.' });
+          return;
+        }
+      }
+
       fs.writeFileSync(destFile, buffer);
 
+      const relPath = `${safeCategory}/${fileName}`;
+      const cleanTitle = rawTitle.slice(0, 120) || toTitleCase(safeSlug);
+      const manifest = readLocalManifest(SRC_WALLPAPERS_DIR);
+      manifest[relPath] = {
+        title: cleanTitle,
+        category: displayCategory,
+        tags: cleanTags.length > 0 ? cleanTags : [slugify(displayCategory) || 'desktop'],
+        uploadedAt: Date.now(),
+        ...(rawArtist && rawArtist !== 'Wall.7vn' ? { artist: rawArtist } : {}),
+        ...(rawDescription ? { description: rawDescription } : {}),
+      };
+      writeLocalManifest(SRC_WALLPAPERS_DIR, manifest);
+      knownWallpaperIds.add(`local:${relPath}`);
+
       res.json({
-        path: `src/wallpapers/${safeCategory}/${fileName}`,
-        message: `Saved to src/wallpapers/${safeCategory}/${fileName}.`,
+        path: `src/wallpapers/${relPath}`,
+        repoPath: relPath,
+        message: `Saved to src/wallpapers/${relPath}.`,
       });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Upload failed.',
+      });
+    }
+  });
+
+  // Admin: Edit metadata, category folder, tags, artist, or description of an existing uploaded wallpaper
+  app.patch('/api/admin/wallpaper', requireAdmin, (req: Request, res: Response) => {
+    try {
+      const oldRepoPath: string =
+        typeof req.body?.repoPath === 'string' ? (req.body.repoPath as string).trim() : '';
+
+      if (!oldRepoPath || oldRepoPath.includes('..') || !IMAGE_EXT_REGEX.test(oldRepoPath)) {
+        res.status(400).json({ error: 'Invalid wallpaper path.' });
+        return;
+      }
+
+      const srcFile = safeResolveInside(SRC_WALLPAPERS_DIR, oldRepoPath);
+      if (!srcFile || !fs.existsSync(srcFile) || !fs.statSync(srcFile).isFile()) {
+        res.status(404).json({ error: 'Wallpaper not found.' });
+        return;
+      }
+
+      const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+      const rawCategory =
+        typeof req.body?.category === 'string' ? req.body.category.trim() : 'Landscapes';
+      const rawArtist = typeof req.body?.artist === 'string' ? req.body.artist.trim().slice(0, 80) : '';
+      const rawDescription =
+        typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 400) : '';
+      const rawTags: string[] = Array.isArray(req.body?.tags)
+        ? (req.body.tags as unknown[]).map((t) => String(t))
+        : typeof req.body?.tags === 'string'
+          ? (req.body.tags as string).split(/[,]+/)
+          : [];
+
+      if (!rawTitle) {
+        res.status(400).json({ error: 'Title cannot be empty.' });
+        return;
+      }
+
+      const ext = path.extname(srcFile).toLowerCase();
+      const safeCategory = sanitizeSegment(toTitleCase(rawCategory), 'Landscapes');
+      const displayCategory = toTitleCase(rawCategory) || safeCategory;
+      const safeSlug =
+        slugify(rawTitle) ||
+        slugify(path.basename(srcFile, ext)) ||
+        `wallpaper-${Date.now()}`;
+      const cleanTags = Array.from(
+        new Set(rawTags.map((t) => slugify(t)).filter(Boolean))
+      ).slice(0, 12);
+
+      let newFileName =
+        cleanTags.length > 0
+          ? `${safeSlug}__${cleanTags.join('-')}${ext}`
+          : `${safeSlug}${ext}`;
+
+      const targetCategoryDir = safeResolveInside(SRC_WALLPAPERS_DIR, safeCategory);
+      if (!targetCategoryDir) {
+        res.status(400).json({ error: 'Invalid category folder name.' });
+        return;
+      }
+      ensureDir(targetCategoryDir);
+
+      let destFile = safeResolveInside(targetCategoryDir, newFileName);
+      if (!destFile) {
+        res.status(400).json({ error: 'Invalid filename.' });
+        return;
+      }
+
+      if (destFile !== srcFile && fs.existsSync(destFile)) {
+        const suffix = crypto.randomBytes(2).toString('hex');
+        newFileName =
+          cleanTags.length > 0
+            ? `${safeSlug}-${suffix}__${cleanTags.join('-')}${ext}`
+            : `${safeSlug}-${suffix}${ext}`;
+        destFile = safeResolveInside(targetCategoryDir, newFileName);
+        if (!destFile) {
+          res.status(400).json({ error: 'Invalid filename.' });
+          return;
+        }
+      }
+
+      if (destFile !== srcFile) {
+        fs.renameSync(srcFile, destFile);
+      }
+
+      const newRepoPath = `${safeCategory}/${newFileName}`;
+      const rootManifest = readLocalManifest(SRC_WALLPAPERS_DIR);
+      const previousStat = fs.statSync(destFile);
+      const previousUploadedAt = rootManifest[oldRepoPath]?.uploadedAt;
+      delete rootManifest[oldRepoPath];
+
+      // Clean up any category-level submanifest entry if one existed
+      const oldParts = oldRepoPath.split('/');
+      let subUploadedAt: number | undefined;
+      if (oldParts.length === 2) {
+        const oldSubDir = safeResolveInside(SRC_WALLPAPERS_DIR, oldParts[0]);
+        if (oldSubDir) {
+          const oldSubManifest = readLocalManifest(oldSubDir);
+          if (oldParts[1] in oldSubManifest) {
+            subUploadedAt = oldSubManifest[oldParts[1]]?.uploadedAt;
+            delete oldSubManifest[oldParts[1]];
+            writeLocalManifest(oldSubDir, oldSubManifest);
+          }
+        }
+      }
+
+      rootManifest[newRepoPath] = {
+        title: rawTitle.slice(0, 120),
+        category: displayCategory,
+        tags: cleanTags.length > 0 ? cleanTags : [slugify(displayCategory) || 'desktop'],
+        uploadedAt: previousUploadedAt ?? subUploadedAt ?? Math.round(previousStat.mtimeMs),
+        ...(rawArtist && rawArtist !== 'Wall.7vn' ? { artist: rawArtist } : {}),
+        ...(rawDescription ? { description: rawDescription } : {}),
+      };
+      writeLocalManifest(SRC_WALLPAPERS_DIR, rootManifest);
+
+      migrateDownloadCount(`local:${oldRepoPath}`, `local:${newRepoPath}`);
+      knownWallpaperIds.delete(`local:${oldRepoPath}`);
+      knownWallpaperIds.add(`local:${newRepoPath}`);
+
+      res.json({
+        ok: true,
+        repoPath: newRepoPath,
+        message: `Updated src/wallpapers/${newRepoPath}.`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to update wallpaper.',
       });
     }
   });
@@ -814,6 +1337,15 @@ async function startServer(): Promise<void> {
         return;
       }
       fs.unlinkSync(resolvedLocal);
+
+      const rootManifest = readLocalManifest(SRC_WALLPAPERS_DIR);
+      if (repoPath in rootManifest) {
+        delete rootManifest[repoPath];
+        writeLocalManifest(SRC_WALLPAPERS_DIR, rootManifest);
+      }
+
+      removeDownloadCount(`local:${repoPath}`);
+      knownWallpaperIds.delete(`local:${repoPath}`);
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -822,9 +1354,209 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Admin: List pending community wallpaper submissions awaiting verification
+  app.get('/api/admin/submissions', requireAdmin, (_req: Request, res: Response) => {
+    const records = readPendingSubmissions()
+      .filter((item) => {
+        const resolved = safeResolveInside(PENDING_SUBMISSIONS_DIR, item.storedFileName);
+        return Boolean(resolved && fs.existsSync(resolved));
+      })
+      .map(({ storedFileName: _stored, mime: _mime, ...publicFields }) => publicFields);
+    res.json({ submissions: records });
+  });
+
+  // Admin: Serve staged submission image bytes (strictly authenticated)
+  app.get('/api/admin/submissions/:id/image', requireAdmin, (req: Request, res: Response) => {
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!/^[a-f0-9]{16,32}$/.test(id)) {
+      res.status(400).send('Invalid submission id.');
+      return;
+    }
+    const records = readPendingSubmissions();
+    const record = records.find((item) => item.id === id);
+    if (!record) {
+      res.status(404).send('Submission not found.');
+      return;
+    }
+    const resolved = safeResolveInside(PENDING_SUBMISSIONS_DIR, record.storedFileName);
+    if (!resolved || !fs.existsSync(resolved)) {
+      res.status(404).send('Submission file missing.');
+      return;
+    }
+    res.setHeader('Content-Type', record.mime);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.sendFile(resolved);
+  });
+
+  // Admin: Verify, optionally edit metadata, and publish a pending submission into src/wallpapers/
+  app.post('/api/admin/submissions/:id/approve', requireAdmin, (req: Request, res: Response) => {
+    try {
+      const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      if (!/^[a-f0-9]{16,32}$/.test(id)) {
+        res.status(400).json({ error: 'Invalid submission id.' });
+        return;
+      }
+
+      const records = readPendingSubmissions();
+      const idx = records.findIndex((item) => item.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Pending submission not found.' });
+        return;
+      }
+
+      const record = records[idx];
+      const stagedPath = safeResolveInside(PENDING_SUBMISSIONS_DIR, record.storedFileName);
+      if (!stagedPath || !fs.existsSync(stagedPath)) {
+        records.splice(idx, 1);
+        writePendingSubmissions(records);
+        res.status(404).json({ error: 'Staged file no longer exists.' });
+        return;
+      }
+
+      const buffer = fs.readFileSync(stagedPath);
+      const detected = detectImageTypeFromBuffer(buffer);
+      if (!detected.valid || (detected.ext !== 'png' && detected.ext !== 'jpg')) {
+        res.status(400).json({ error: 'Staged file failed PNG/JPEG verification.' });
+        return;
+      }
+
+      const rawTitle =
+        typeof req.body?.title === 'string' && req.body.title.trim()
+          ? req.body.title.trim()
+          : record.title;
+      const rawCategory =
+        typeof req.body?.category === 'string' && req.body.category.trim()
+          ? req.body.category.trim()
+          : record.category;
+      const rawArtist =
+        typeof req.body?.artist === 'string'
+          ? req.body.artist.trim().slice(0, 80)
+          : record.artist ?? '';
+      const rawDescription =
+        typeof req.body?.description === 'string'
+          ? req.body.description.trim().slice(0, 400)
+          : record.description ?? '';
+      const rawTags: string[] = Array.isArray(req.body?.tags)
+        ? (req.body.tags as unknown[]).map((t) => String(t))
+        : typeof req.body?.tags === 'string'
+          ? (req.body.tags as string).split(/[,]+/)
+          : record.tags;
+
+      const safeCategory = sanitizeSegment(toTitleCase(rawCategory), 'Landscapes');
+      const displayCategory = toTitleCase(rawCategory) || safeCategory;
+      const safeSlug = slugify(rawTitle) || `wallpaper-${Date.now()}`;
+      const cleanTags = Array.from(
+        new Set(rawTags.map((t) => slugify(t)).filter(Boolean))
+      ).slice(0, 12);
+
+      let fileName =
+        cleanTags.length > 0
+          ? `${safeSlug}__${cleanTags.join('-')}.${detected.ext}`
+          : `${safeSlug}.${detected.ext}`;
+
+      const categoryDir = safeResolveInside(SRC_WALLPAPERS_DIR, safeCategory);
+      if (!categoryDir) {
+        res.status(400).json({ error: 'Invalid category folder name.' });
+        return;
+      }
+      ensureDir(categoryDir);
+
+      let destFile = safeResolveInside(categoryDir, fileName);
+      if (!destFile) {
+        res.status(400).json({ error: 'Invalid destination filename.' });
+        return;
+      }
+
+      if (fs.existsSync(destFile)) {
+        const suffix = crypto.randomBytes(2).toString('hex');
+        fileName =
+          cleanTags.length > 0
+            ? `${safeSlug}-${suffix}__${cleanTags.join('-')}.${detected.ext}`
+            : `${safeSlug}-${suffix}.${detected.ext}`;
+        destFile = safeResolveInside(categoryDir, fileName);
+        if (!destFile) {
+          res.status(400).json({ error: 'Invalid destination filename.' });
+          return;
+        }
+      }
+
+      fs.writeFileSync(destFile, buffer);
+      fs.unlinkSync(stagedPath);
+
+      const relPath = `${safeCategory}/${fileName}`;
+      const manifest = readLocalManifest(SRC_WALLPAPERS_DIR);
+      manifest[relPath] = {
+        title: rawTitle.slice(0, 120),
+        category: displayCategory,
+        tags: cleanTags.length > 0 ? cleanTags : [slugify(displayCategory) || 'desktop'],
+        uploadedAt: Date.now(),
+        ...(rawArtist && rawArtist !== 'Wall.7vn' ? { artist: rawArtist } : {}),
+        ...(rawDescription ? { description: rawDescription } : {}),
+      };
+      writeLocalManifest(SRC_WALLPAPERS_DIR, manifest);
+      knownWallpaperIds.add(`local:${relPath}`);
+
+      records.splice(idx, 1);
+      writePendingSubmissions(records);
+
+      res.json({
+        ok: true,
+        repoPath: relPath,
+        message: `Verified and published to src/wallpapers/${relPath}.`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to approve submission.',
+      });
+    }
+  });
+
+  // Admin: Reject and delete a pending submission
+  app.delete('/api/admin/submissions/:id', requireAdmin, (req: Request, res: Response) => {
+    try {
+      const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      if (!/^[a-f0-9]{16,32}$/.test(id)) {
+        res.status(400).json({ error: 'Invalid submission id.' });
+        return;
+      }
+
+      const records = readPendingSubmissions();
+      const idx = records.findIndex((item) => item.id === id);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Pending submission not found.' });
+        return;
+      }
+
+      const [removed] = records.splice(idx, 1);
+      const stagedPath = safeResolveInside(PENDING_SUBMISSIONS_DIR, removed.storedFileName);
+      if (stagedPath && fs.existsSync(stagedPath)) {
+        fs.unlinkSync(stagedPath);
+      }
+      writePendingSubmissions(records);
+
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to reject submission.',
+      });
+    }
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(WORKSPACE_ROOT, 'dist');
     app.use(express.static(distDir));
+    app.get(['/submit', '/submit.html'], (_req: Request, res: Response) => {
+      res.sendFile(path.resolve(distDir, 'submit.html'));
+    });
+    app.get(['/faq', '/faq.html'], (_req: Request, res: Response) => {
+      res.sendFile(path.resolve(distDir, 'faq.html'));
+    });
+    app.get(['/privacy', '/privacy.html'], (_req: Request, res: Response) => {
+      res.sendFile(path.resolve(distDir, 'privacy.html'));
+    });
+    app.get(['/contact', '/contact.html'], (_req: Request, res: Response) => {
+      res.sendFile(path.resolve(distDir, 'contact.html'));
+    });
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
@@ -834,6 +1566,24 @@ async function startServer(): Promise<void> {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    const devHtmlPages: Array<{ routes: string[]; file: string }> = [
+      { routes: ['/submit', '/submit.html'], file: 'submit.html' },
+      { routes: ['/faq', '/faq.html'], file: 'faq.html' },
+      { routes: ['/privacy', '/privacy.html'], file: 'privacy.html' },
+      { routes: ['/contact', '/contact.html'], file: 'contact.html' },
+    ];
+    for (const page of devHtmlPages) {
+      app.get(page.routes, async (req: Request, res: Response, next: NextFunction) => {
+        try {
+          const templatePath = path.resolve(WORKSPACE_ROOT, page.file);
+          const template = fs.readFileSync(templatePath, 'utf8');
+          const html = await vite.transformIndexHtml(req.originalUrl, template);
+          res.status(200).set({ 'Content-Type': 'text/html' }).end(html);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
     app.use(vite.middlewares);
   }
 
