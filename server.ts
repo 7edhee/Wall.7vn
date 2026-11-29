@@ -7,9 +7,10 @@ import express, { NextFunction, Request, Response } from 'express';
 const PORT = Number(process.env.PORT) || 3000;
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const WORKSPACE_ROOT = process.cwd();
+const SEED_DATA_DIR = path.resolve(WORKSPACE_ROOT, 'data');
 const DATA_DIR = IS_VERCEL
   ? path.resolve(os.tmpdir(), 'wall7vn-data')
-  : path.resolve(WORKSPACE_ROOT, 'data');
+  : SEED_DATA_DIR;
 const SRC_WALLPAPERS_DIR = path.resolve(WORKSPACE_ROOT, 'src', 'wallpapers');
 const GITHUB_CONFIG_FILE = path.resolve(DATA_DIR, 'github-config.json');
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
@@ -20,6 +21,16 @@ const PENDING_SUBMISSIONS_FILE = path.resolve(DATA_DIR, 'pending-submissions.jso
 
 const SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 const knownWallpaperIds = new Set<string>();
+
+function resolveReadableDataFile(fileName: string): string | null {
+  const primary = path.resolve(DATA_DIR, fileName);
+  if (fs.existsSync(primary)) return primary;
+  if (IS_VERCEL) {
+    const seeded = path.resolve(SEED_DATA_DIR, fileName);
+    if (fs.existsSync(seeded)) return seeded;
+  }
+  return null;
+}
 
 const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|avif)$/i;
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -194,8 +205,9 @@ function parseRepoString(
 
 function getGitHubConfig(): GitHubConfig | null {
   try {
-    if (fs.existsSync(GITHUB_CONFIG_FILE)) {
-      const raw = JSON.parse(fs.readFileSync(GITHUB_CONFIG_FILE, 'utf8')) as Partial<GitHubConfig>;
+    const file = resolveReadableDataFile('github-config.json');
+    if (file) {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<GitHubConfig>;
       const valid = validateGitHubConfig(raw);
       if (valid) return valid;
     }
@@ -218,8 +230,9 @@ function deleteGitHubConfig(): void {
 
 function readDownloadsMap(): Record<string, number> {
   try {
-    if (!fs.existsSync(DOWNLOADS_FILE)) return {};
-    const parsed = JSON.parse(fs.readFileSync(DOWNLOADS_FILE, 'utf8')) as unknown;
+    const file = resolveReadableDataFile('downloads.json');
+    if (!file) return {};
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
     if (!parsed || typeof parsed !== 'object') return {};
     const out: Record<string, number> = {};
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
@@ -243,8 +256,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 function readDownloadActivityMap(): Record<string, number[]> {
   try {
-    if (!fs.existsSync(DOWNLOAD_ACTIVITY_FILE)) return {};
-    const parsed = JSON.parse(fs.readFileSync(DOWNLOAD_ACTIVITY_FILE, 'utf8')) as unknown;
+    const file = resolveReadableDataFile('download-activity.json');
+    if (!file) return {};
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
     if (!parsed || typeof parsed !== 'object') return {};
     const cutoff = Date.now() - TRENDING_WINDOW_MS;
     const out: Record<string, number[]> = {};
@@ -342,8 +356,9 @@ function removeDownloadCount(id: string): void {
 
 function readPendingSubmissions(): PendingSubmissionRecord[] {
   try {
-    if (!fs.existsSync(PENDING_SUBMISSIONS_FILE)) return [];
-    const parsed = JSON.parse(fs.readFileSync(PENDING_SUBMISSIONS_FILE, 'utf8')) as unknown;
+    const file = resolveReadableDataFile('pending-submissions.json');
+    if (!file) return [];
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
     return Array.isArray(parsed) ? (parsed as PendingSubmissionRecord[]) : [];
   } catch {
     return [];
@@ -357,8 +372,9 @@ function writePendingSubmissions(records: PendingSubmissionRecord[]): void {
 
 function getAdminAuthRecord(): AdminAuthRecord | null {
   try {
-    if (fs.existsSync(ADMIN_AUTH_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(ADMIN_AUTH_FILE, 'utf8')) as AdminAuthRecord;
+    const file = resolveReadableDataFile('admin-auth.json');
+    if (file) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as AdminAuthRecord;
       if (parsed.salt && parsed.hash) return parsed;
     }
   } catch {
@@ -380,6 +396,19 @@ function verifyPassword(password: string): boolean {
   return crypto.timingSafeEqual(candidate, stored);
 }
 
+function getSessionSigningKey(): string {
+  if (IS_VERCEL) {
+    const record = getAdminAuthRecord();
+    if (record) {
+      return crypto
+        .createHmac('sha256', `wall7vn-session:${record.salt}`)
+        .update(record.hash)
+        .digest('hex');
+    }
+  }
+  return SESSION_SECRET;
+}
+
 function signAdminToken(): string {
   const payload = Buffer.from(
     JSON.stringify({
@@ -389,7 +418,7 @@ function signAdminToken(): string {
     })
   ).toString('base64url');
   const sig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getSessionSigningKey())
     .update(payload)
     .digest('base64url');
   return `${payload}.${sig}`;
@@ -400,7 +429,7 @@ function verifyAdminToken(token: string): boolean {
   if (parts.length !== 2) return false;
   const [payload, sig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getSessionSigningKey())
     .update(payload)
     .digest('base64url');
   const sigBuf = Buffer.from(sig);
@@ -1586,7 +1615,8 @@ async function startServer(): Promise<void> {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   } else {
-    const { createServer: createViteServer } = await import('vite');
+    const viteModule = 'vite';
+    const { createServer: createViteServer } = await import(viteModule);
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
