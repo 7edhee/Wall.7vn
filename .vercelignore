@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+coverage/
+.git/
+.DS_Store
+*.log
+.env*
+!.env.example
+data/
+admin-auth.json
+admin-auth.js
+password.json
+password.js
+*.password.json
+*.password.js

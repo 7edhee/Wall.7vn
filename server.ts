@@ -1,11 +1,15 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express, { NextFunction, Request, Response } from 'express';
 
 const PORT = Number(process.env.PORT) || 3000;
+const IS_VERCEL = Boolean(process.env.VERCEL);
 const WORKSPACE_ROOT = process.cwd();
-const DATA_DIR = path.resolve(WORKSPACE_ROOT, 'data');
+const DATA_DIR = IS_VERCEL
+  ? path.resolve(os.tmpdir(), 'wall7vn-data')
+  : path.resolve(WORKSPACE_ROOT, 'data');
 const SRC_WALLPAPERS_DIR = path.resolve(WORKSPACE_ROOT, 'src', 'wallpapers');
 const GITHUB_CONFIG_FILE = path.resolve(DATA_DIR, 'github-config.json');
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin-auth.json');
@@ -759,12 +763,14 @@ function detectImageTypeFromBuffer(buf: Buffer): { valid: boolean; ext: string; 
   return { valid: false, ext: '', mime: '' };
 }
 
-async function startServer(): Promise<void> {
+export function createApiApp(): express.Express {
   const app = express();
   app.use(express.json({ limit: '22mb' }));
 
   // Serve image files stored inside src/wallpapers/ safely
-  ensureDir(SRC_WALLPAPERS_DIR);
+  if (!IS_VERCEL) {
+    ensureDir(SRC_WALLPAPERS_DIR);
+  }
   app.get('/repo-wallpapers/*', (req: Request, res: Response) => {
     const rawParam = (req.params as Record<string, string>)[0] ?? '';
     const decodedRel = decodeURIComponent(rawParam).replace(/^\/+/, '');
@@ -837,7 +843,7 @@ async function startServer(): Promise<void> {
   });
 
   // Public: Record a wallpaper download and return updated persistent count
-  app.post('/api/wallpapers/download', (req: Request, res: Response) => {
+  app.post('/api/wallpapers/download', async (req: Request, res: Response) => {
     const rawId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
     if (!rawId || rawId.length > 300) {
       res.status(400).json({ error: 'Invalid wallpaper identifier.' });
@@ -852,6 +858,19 @@ async function startServer(): Promise<void> {
         if (resolved && fs.existsSync(resolved)) {
           knownWallpaperIds.add(rawId);
           isKnown = true;
+        }
+      }
+    } else if (!isKnown && rawId.startsWith('gh:')) {
+      const config = getGitHubConfig();
+      if (config) {
+        try {
+          const items = await fetchGitHubWallpapers(config);
+          for (const item of items) {
+            knownWallpaperIds.add(item.id);
+          }
+          isKnown = knownWallpaperIds.has(rawId);
+        } catch {
+          // Handled below via 404
         }
       }
     }
@@ -1542,6 +1561,12 @@ async function startServer(): Promise<void> {
     }
   });
 
+  return app;
+}
+
+async function startServer(): Promise<void> {
+  const app = createApiApp();
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(WORKSPACE_ROOT, 'dist');
     app.use(express.static(distDir));
@@ -1592,4 +1617,6 @@ async function startServer(): Promise<void> {
   });
 }
 
-void startServer();
+if (!IS_VERCEL) {
+  void startServer();
+}
