@@ -62,6 +62,7 @@ export function WallpaperCard({
         >
           <WallpaperArtwork
             wallpaper={wallpaper}
+            useThumbnail={true}
             onDimensionsDetected={onDimensionsDetected}
             className="transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-[1.02]"
           />

@@ -52,12 +52,14 @@ interface EditDraft {
 }
 
 const SUGGESTED_CATEGORIES = [
+  'Anime',
+  'Pop Culture',
   'Landscapes',
-  'Architecture',
-  'Abstract',
-  'Minimal',
   'Gaming',
-  'Monochrome',
+  'Sci-Fi',
+  'Minimalist',
+  'Abstract',
+  'Cyberpunk',
 ];
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;

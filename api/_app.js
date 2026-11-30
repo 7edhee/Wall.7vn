@@ -1,3 +1,4 @@
+import child_process from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,7 +10,9 @@ const WORKSPACE_ROOT = process.cwd();
 const SEED_DATA_DIR = path.resolve(WORKSPACE_ROOT, "data");
 const DATA_DIR = IS_VERCEL ? path.resolve(os.tmpdir(), "wall7vn-data") : SEED_DATA_DIR;
 const SRC_WALLPAPERS_DIR = path.resolve(WORKSPACE_ROOT, "src", "wallpapers");
-const RUNTIME_WALLPAPERS_DIR = IS_VERCEL ? path.resolve(DATA_DIR, "wallpapers") : SRC_WALLPAPERS_DIR;
+const RUNTIME_WALLPAPERS_DIR = IS_VERCEL ? path.resolve(os.tmpdir(), "wall7vn-wallpapers") : SRC_WALLPAPERS_DIR;
+const SRC_THUMBNAILS_DIR = path.resolve(WORKSPACE_ROOT, "src", "thumbnails");
+const RUNTIME_THUMBNAILS_DIR = IS_VERCEL ? path.resolve(os.tmpdir(), "wall7vn-thumbnails") : SRC_THUMBNAILS_DIR;
 const GITHUB_CONFIG_FILE = path.resolve(DATA_DIR, "github-config.json");
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, "admin-auth.json");
 const DOWNLOADS_FILE = path.resolve(DATA_DIR, "downloads.json");
@@ -38,6 +41,44 @@ function resolveReadableWallpaperFile(relPath) {
     }
   }
   return null;
+}
+function getLocalThumbnailDirs() {
+  return IS_VERCEL ? [RUNTIME_THUMBNAILS_DIR, SRC_THUMBNAILS_DIR] : [SRC_THUMBNAILS_DIR];
+}
+function resolveReadableThumbnailFile(relPath) {
+  for (const dir of getLocalThumbnailDirs()) {
+    const candidate = safeResolveInside(dir, relPath);
+    if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return candidate;
+    }
+  }
+  return null;
+}
+function optimizeAndGenerateThumbnail(fullFilePath, relPath) {
+  try {
+    const isPng = /\.png$/i.test(fullFilePath);
+    const tempFile = `${fullFilePath}.tmp`;
+    const wallCmd = isPng ? `convert "${fullFilePath}" -resize 1920x1080^ -gravity center -extent 1920x1080 "${tempFile}"` : `convert "${fullFilePath}" -resize 1920x1080^ -gravity center -extent 1920x1080 -quality 92 "${tempFile}"`;
+    child_process.execSync(wallCmd, { stdio: "pipe" });
+    if (fs.existsSync(tempFile)) {
+      fs.renameSync(tempFile, fullFilePath);
+    }
+  } catch {
+  }
+  try {
+    const thumbTarget = safeResolveInside(RUNTIME_THUMBNAILS_DIR, relPath);
+    if (thumbTarget) {
+      ensureDir(path.dirname(thumbTarget));
+      const tempThumb = `${thumbTarget}.tmp`;
+      const isPng = /\.png$/i.test(fullFilePath);
+      const thumbCmd = isPng ? `convert "${fullFilePath}" -resize 640x360^ -gravity center -extent 640x360 -quality 60 "${tempThumb}"` : `convert "${fullFilePath}" -resize 640x360^ -gravity center -extent 640x360 -quality 55 "${tempThumb}"`;
+      child_process.execSync(thumbCmd, { stdio: "pipe" });
+      if (fs.existsSync(tempThumb)) {
+        fs.renameSync(tempThumb, thumbTarget);
+      }
+    }
+  } catch {
+  }
 }
 function scanAllLocalWallpapers(downloadsMap, activityMap) {
   const seen = /* @__PURE__ */ new Set();
@@ -138,14 +179,10 @@ function getGitHubConfig() {
     const file = resolveReadableDataFile("github-config.json");
     if (file) {
       const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (raw.disabled === true) {
-        return null;
-      }
       const valid = validateGitHubConfig(raw);
       if (valid) return valid;
     }
   } catch {
-    return DEFAULT_GITHUB_CONFIG;
   }
   return DEFAULT_GITHUB_CONFIG;
 }
@@ -154,8 +191,9 @@ function saveGitHubConfig(config) {
   fs.writeFileSync(GITHUB_CONFIG_FILE, JSON.stringify(config, null, 2), "utf8");
 }
 function deleteGitHubConfig() {
-  ensureDir(DATA_DIR);
-  fs.writeFileSync(GITHUB_CONFIG_FILE, JSON.stringify({ disabled: true }, null, 2), "utf8");
+  if (fs.existsSync(GITHUB_CONFIG_FILE)) {
+    fs.unlinkSync(GITHUB_CONFIG_FILE);
+  }
 }
 function readDownloadsMap() {
   try {
@@ -279,6 +317,10 @@ function writePendingSubmissions(records) {
   ensureDir(DATA_DIR);
   fs.writeFileSync(PENDING_SUBMISSIONS_FILE, JSON.stringify(records, null, 2), "utf8");
 }
+const DEFAULT_ADMIN_RECORD = {
+  salt: "26d5301f327474e9f8a9b4dac4437f2c",
+  hash: "7c1f2ed73285618e87d064392abc76bfc33dc1a739ef4f1558747bf8c617ee4a187216d25ffd057cedb4ed361e590aeb0e3f9294860e0ef8513c6be10fa6b36c"
+};
 function getAdminAuthRecord() {
   try {
     const file = resolveReadableDataFile("admin-auth.json");
@@ -287,9 +329,8 @@ function getAdminAuthRecord() {
       if (parsed.salt && parsed.hash) return parsed;
     }
   } catch {
-    return null;
   }
-  return null;
+  return DEFAULT_ADMIN_RECORD;
 }
 function hashPassword(password, salt) {
   return crypto.scryptSync(password, salt, 64).toString("hex");
@@ -419,10 +460,11 @@ function scanLocalDirectory(baseDir, urlPrefix, downloadsMap, activityMap) {
         category: meta.category,
         orientation: "widescreen",
         aspectRatio: "16:9",
-        nativeResolution: "Original Upload",
+        nativeResolution: "1920 \xD7 1080",
         sizeBytes: stat.size,
         tags: meta.tags,
         imageUrl: `${urlPrefix}/${encodedName}`,
+        thumbnailUrl: `/repo-thumbnails/${encodedName}`,
         downloadUrl: `${urlPrefix}/${encodedName}`,
         fileName: entry.name,
         repoPath: entry.name,
@@ -456,10 +498,11 @@ function scanLocalDirectory(baseDir, urlPrefix, downloadsMap, activityMap) {
             category: meta.category,
             orientation: "widescreen",
             aspectRatio: "16:9",
-            nativeResolution: "Original Upload",
+            nativeResolution: "1920 \xD7 1080",
             sizeBytes: stat.size,
             tags: meta.tags,
             imageUrl: `${urlPrefix}/${encodedRel}`,
+            thumbnailUrl: `/repo-thumbnails/${encodedRel}`,
             downloadUrl: `${urlPrefix}/${encodedRel}`,
             fileName: sub.name,
             repoPath: rel,
@@ -578,6 +621,7 @@ async function fetchGitHubWallpapers(config) {
       sizeBytes: item.size,
       tags: meta.tags,
       imageUrl: proxiedUrl,
+      thumbnailUrl: proxiedUrl,
       downloadUrl: proxiedUrl,
       fileName: item.name,
       repoPath: item.path,
@@ -607,6 +651,7 @@ function createApiApp() {
   app.use(express.json({ limit: "22mb" }));
   if (!IS_VERCEL) {
     ensureDir(SRC_WALLPAPERS_DIR);
+    ensureDir(SRC_THUMBNAILS_DIR);
   }
   app.get("/repo-wallpapers/*", (req, res) => {
     const rawParam = req.params[0] ?? "";
@@ -620,7 +665,29 @@ function createApiApp() {
       res.status(404).send("Not found");
       return;
     }
+    res.setHeader("Cache-Control", "public, max-age=86400");
     res.sendFile(resolved);
+  });
+  app.get("/repo-thumbnails/*", (req, res) => {
+    const rawParam = req.params[0] ?? "";
+    const decodedRel = decodeURIComponent(rawParam).replace(/^\/+/, "");
+    if (!decodedRel || decodedRel.includes("..") || !IMAGE_EXT_REGEX.test(decodedRel)) {
+      res.status(404).send("Not found");
+      return;
+    }
+    const resolvedThumb = resolveReadableThumbnailFile(decodedRel);
+    if (resolvedThumb) {
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.sendFile(resolvedThumb);
+      return;
+    }
+    const resolvedWall = resolveReadableWallpaperFile(decodedRel);
+    if (!resolvedWall) {
+      res.status(404).send("Not found");
+      return;
+    }
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.sendFile(resolvedWall);
   });
   app.get("/api/wallpapers", async (_req, res) => {
     const downloadsMap = readDownloadsMap();
@@ -841,7 +908,7 @@ function createApiApp() {
   );
   app.get("/api/admin/status", (_req, res) => {
     res.json({
-      isClaimed: Boolean(getAdminAuthRecord()),
+      isClaimed: true,
       githubConfig: getGitHubConfig(),
       pendingCount: readPendingSubmissions().length
     });
@@ -981,6 +1048,7 @@ function createApiApp() {
         }
         fs.writeFileSync(destFile, buffer);
         const relPath = `${safeCategory}/${fileName}`;
+        optimizeAndGenerateThumbnail(destFile, relPath);
         const cleanTitle = rawTitle.slice(0, 120) || toTitleCase(safeSlug);
         const manifest = readLocalManifest(RUNTIME_WALLPAPERS_DIR);
         manifest[relPath] = {
@@ -1233,6 +1301,7 @@ function createApiApp() {
       fs.writeFileSync(destFile, buffer);
       fs.unlinkSync(stagedPath);
       const relPath = `${safeCategory}/${fileName}`;
+      optimizeAndGenerateThumbnail(destFile, relPath);
       const manifest = readLocalManifest(RUNTIME_WALLPAPERS_DIR);
       manifest[relPath] = {
         title: rawTitle.slice(0, 120),

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   Bookmark,
+  Loader2,
   Moon,
   RefreshCw,
   Search,
@@ -64,6 +65,9 @@ export default function App() {
   const [showAllTags, setShowAllTags] = useState(false);
 
   const [visibleCount, setVisibleCount] = useState<number>(6);
+  const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
+  const isLoadingMoreRef = useRef<boolean>(false);
+  const loadMoreTimerRef = useRef<number | null>(null);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -146,9 +150,10 @@ export default function App() {
       const liveCount = downloadCounts[item.id] ?? item.downloadCount ?? 0;
       const liveScore = trendingScores[item.id] ?? item.trendingScore ?? 0;
       const dims = dimensionsMap[item.id];
-      if (!dims) {
+      if (!dims || dims.width < 1000) {
         return {
           ...item,
+          nativeResolution: item.nativeResolution || '1920 × 1080',
           downloadCount: liveCount,
           trendingScore: liveScore,
         };
@@ -254,6 +259,12 @@ export default function App() {
 
   // Reset visible count whenever filters or sort change
   useEffect(() => {
+    if (loadMoreTimerRef.current !== null) {
+      window.clearTimeout(loadMoreTimerRef.current);
+      loadMoreTimerRef.current = null;
+    }
+    isLoadingMoreRef.current = false;
+    setIsLoadingMore(false);
     setVisibleCount(6);
   }, [searchQuery, selectedCategory, selectedOrientation, selectedTag, showSavedOnly, sortBy]);
 
@@ -328,20 +339,55 @@ export default function App() {
   }, [filteredWallpapers, visibleCount]);
 
   const handleLoadMore = useCallback(() => {
-    if (visibleCount >= filteredWallpapers.length) return;
-    const randomIncrement = Math.floor(Math.random() * 5) + 6; // random between 6 and 10
-    setVisibleCount((prev) => Math.min(filteredWallpapers.length, prev + randomIncrement));
+    if (isLoadingMoreRef.current || visibleCount >= filteredWallpapers.length) return;
+    isLoadingMoreRef.current = true;
+    setIsLoadingMore(true);
+
+    if (loadMoreTimerRef.current !== null) {
+      window.clearTimeout(loadMoreTimerRef.current);
+    }
+
+    loadMoreTimerRef.current = window.setTimeout(() => {
+      const randomIncrement = Math.floor(Math.random() * 5) + 6; // random between 6 and 10
+      setVisibleCount((prev) => Math.min(filteredWallpapers.length, prev + randomIncrement));
+      isLoadingMoreRef.current = false;
+      setIsLoadingMore(false);
+      loadMoreTimerRef.current = null;
+    }, 350);
   }, [visibleCount, filteredWallpapers.length]);
 
-  // Infinite scroll listener
   useEffect(() => {
-    const onScroll = () => {
-      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 400) {
-        handleLoadMore();
+    return () => {
+      if (loadMoreTimerRef.current !== null) {
+        window.clearTimeout(loadMoreTimerRef.current);
       }
     };
+  }, []);
+
+  // Debounced infinite scroll listener
+  useEffect(() => {
+    let debounceTimer: number | null = null;
+    const onScroll = () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        if (
+          !isLoadingMoreRef.current &&
+          window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 400
+        ) {
+          handleLoadMore();
+        }
+      }, 150);
+    };
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+    };
   }, [handleLoadMore]);
 
   const activeWallpaper = useMemo(
@@ -877,6 +923,19 @@ export default function App() {
                     onDimensionsDetected={handleDimensionsDetected}
                   />
                 ))}
+
+                {isLoadingMore &&
+                  Array.from({
+                    length: Math.min(3, Math.max(1, filteredWallpapers.length - visibleCount)),
+                  }).map((_, idx) => (
+                    <div key={`skeleton-${idx}`} aria-hidden="true" className="animate-pulse">
+                      <div className="w-full aspect-video rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-200/70 dark:bg-zinc-800/70" />
+                      <div className="mt-3 space-y-2">
+                        <div className="h-4 w-2/3 rounded bg-zinc-200 dark:bg-zinc-800" />
+                        <div className="h-3 w-1/2 rounded bg-zinc-200/80 dark:bg-zinc-800/80" />
+                      </div>
+                    </div>
+                  ))}
               </div>
 
               {visibleCount < filteredWallpapers.length && (
@@ -884,9 +943,20 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleLoadMore}
-                    className="min-h-[44px] px-8 py-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-900 dark:text-zinc-100 hover:border-blue-600 dark:hover:border-blue-500 transition-colors cursor-pointer shadow-sm inline-flex items-center gap-2"
+                    disabled={isLoadingMore}
+                    aria-busy={isLoadingMore}
+                    className="min-h-[44px] px-8 py-3 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-zinc-900 dark:text-zinc-100 hover:border-blue-600 dark:hover:border-blue-500 transition-colors cursor-pointer shadow-sm inline-flex items-center gap-2 disabled:opacity-70 disabled:cursor-wait"
                   >
-                    <span>Load More Wallpapers ({filteredWallpapers.length - visibleCount} remaining)</span>
+                    {isLoadingMore ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
+                        <span>Loading wallpapers…</span>
+                      </>
+                    ) : (
+                      <span>
+                        Load More Wallpapers ({filteredWallpapers.length - visibleCount} remaining)
+                      </span>
+                    )}
                   </button>
                 </div>
               )}

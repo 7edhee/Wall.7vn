@@ -52,6 +52,7 @@ export interface Wallpaper {
   sizeBytes?: number;
   tags: string[];
   imageUrl: string;
+  thumbnailUrl?: string;
   downloadUrl: string;
   sourceUrl?: string;
   fileName: string;
