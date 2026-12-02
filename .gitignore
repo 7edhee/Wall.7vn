@@ -16,9 +16,5 @@ password.js
 *.password.json
 *.password.js
 
-# Uploaded wallpapers (keep folder structure and README)
-/wallpapers/
-src/wallpapers/**/*
-!src/wallpapers/*/
-!src/wallpapers/README.md
-!src/wallpapers/**/.gitkeep
+# Wallpapers and thumbnails are tracked in Git so they stay permanently saved
+*.tmp
